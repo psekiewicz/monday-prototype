@@ -52,6 +52,7 @@ const S = {
   hold: { kind: null, progress: 0 }, fx: [],
   // głos
   rec: null, voiceBlocked: false, armedUntil: 0, speakingUntil: 0, restartDelay: 300,
+  wipePendingUntil: 0,                      // do kiedy czekamy na "tak" po "usuń dane"
   storageOk: true,
   sat: 0, sab: 0,                           // marginesy bezpieczne (notch, pasek nawigacji)
 };
@@ -623,6 +624,17 @@ function selectedPin() {
   return room.pins.find((p) => p.id === S.selectedPinId) || room.pins[room.pins.length - 1] || null;
 }
 
+/** Usuwa wszystkie pokoje i pinezki (pamięć przeglądarki też) i zaczyna od czystego stanu. */
+function wipeAll() {
+  store = C.createState();
+  try { localStorage.removeItem(STORE_KEY); } catch (e) { /* bez pamięci nie ma czego czyścić */ }
+  S.selectedPinId = null;
+  S.highlightId = null;
+  el.card.className = 'hud';
+  saveState();
+  say('Wszystko usunięte. Zaczynamy od nowa.', 'red');
+}
+
 function toggleMap(show = !S.mapBig) {
   S.mapBig = show;
 }
@@ -734,7 +746,7 @@ function onSpeech(texts) {
   exec(command);
 }
 
-const HELP = 'Powiedz: Monday, zapisz kubek. Albo: nazwij, notatka, co to, gdzie jest, pokój, pokaż mapę, usuń, lista.';
+const HELP = 'Powiedz: Monday, zapisz kubek. Albo: nazwij, notatka, co to, gdzie jest, pokój, pokaż mapę, usuń, lista, usuń dane.';
 const ASK_ARG = {
   where: 'Czego szukasz?', room: 'Jaki pokój?', rename: 'Jak nazwać?', note: 'Jaka notatka?',
 };
@@ -744,6 +756,14 @@ function exec(cmd) {
   const view = lastView;
   if (!view) return;
   if (cmd.missingArg) { say(ASK_ARG[cmd.type] || 'Powtórz, proszę.'); S.armedUntil = performance.now() + C.VOICE.ARM_MS; return; }
+
+  // Czekamy na potwierdzenie usunięcia danych? "tak" (albo powtórzone "usuń dane") = usuń, cokolwiek innego = anuluj.
+  if (performance.now() < S.wipePendingUntil) {
+    S.wipePendingUntil = 0;
+    if (cmd.type === 'confirm' || cmd.type === 'wipe') return wipeAll();
+    say('Anulowano, dane zostają.');
+    if (cmd.type === 'cancel' || cmd.type === 'unknown') return;
+  }
 
   switch (cmd.type) {
     case 'save': {
@@ -833,6 +853,15 @@ function exec(cmd) {
       break;
     }
     case 'help': say(HELP); break;
+    case 'wipe': {
+      const pins = store.rooms.reduce((n, r) => n + r.pins.length, 0);
+      say(`Usunąć wszystko: pokoje ${store.rooms.length}, pinezki ${pins}? Powiedz: tak.`, 'red');
+      // Czekamy na odpowiedź bez słowa "Monday": przez czas mówienia + zwykłe 7 s.
+      S.wipePendingUntil = S.armedUntil = S.speakingUntil + C.VOICE.ARM_MS;
+      break;
+    }
+    case 'confirm':
+    case 'cancel': say('Nie ma czego potwierdzać.'); break;
     default: say('Nie rozumiem. Powiedz: pomoc.');
   }
 }

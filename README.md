@@ -107,6 +107,7 @@ ale komenda może paść w tym samym zdaniu.
 | pokaż mapę / ukryj mapę | |
 | usuń [nazwa] | „Monday, usuń” (pod kursorem albo ostatnią) |
 | lista | „Monday, lista” |
+| usuń dane | „Monday, usuń dane” → „Usunąć wszystko…? Powiedz: tak.” → „tak” (cokolwiek innego anuluje) |
 | pomoc | „Monday, pomoc” |
 
 ## Strojenie

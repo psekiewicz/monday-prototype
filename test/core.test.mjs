@@ -332,6 +332,22 @@ test('komendy: typy i argumenty', () => {
   assert.deepEqual(p('Monday pomoc'), { type: 'help' });
 });
 
+test('komendy: usuń dane (wszystko) i potwierdzenie', () => {
+  const p = (t, armed = false) => C.parseUtterance(t, armed).command;
+  assert.deepEqual(p('Monday usuń dane'), { type: 'wipe' });
+  assert.deepEqual(p('Monday, usuń wszystkie dane!'), { type: 'wipe' });
+  assert.deepEqual(p('Monday wyczyść pamięć'), { type: 'wipe' });
+  assert.deepEqual(p('Monday zapomnij wszystko'), { type: 'wipe' });
+  assert.deepEqual(p('Monday usuń kubek'), { type: 'delete', arg: 'kubek' }, 'zwykłe usuwanie bez zmian');
+  assert.deepEqual(p('Monday usuń danego'), { type: 'delete', arg: 'danego' }, 'tylko całe słowo "dane"');
+  // odpowiedź po pytaniu "na pewno?" — nasłuch jest uzbrojony, więc bez "Monday"
+  assert.deepEqual(p('tak', true), { type: 'confirm' });
+  assert.deepEqual(p('Tak, na pewno.', true), { type: 'confirm' });
+  assert.deepEqual(p('nie', true), { type: 'cancel' });
+  assert.deepEqual(p('anuluj', true), { type: 'cancel' });
+  assert.deepEqual(p('takie tam', true).type, 'unknown', 'tylko całe słowo "tak"');
+});
+
 test('komendy: brak wymaganego argumentu', () => {
   assert.deepEqual(C.parseUtterance('Monday gdzie jest').command, { type: 'where', missingArg: true });
   assert.deepEqual(C.parseUtterance('Monday nazwij').command, { type: 'rename', missingArg: true });

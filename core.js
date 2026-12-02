@@ -485,6 +485,11 @@ const COMMANDS = [
   { type: 'note', re: /^((dodaj |zapisz |nowa )?notatk[aeiy]|notuj|zanotuj|notka)( do (tego|niej|niego))?( ze)?/, arg: true, needArg: true },
   { type: 'list', re: /^(lista|wymien( wszystko)?|pokaz liste|co (zapisales|zapisalas|zapamietales|zapamietalas|pamietasz|tu mam)|jakie (sa )?(pinezki|rzeczy))/ },
   { type: 'help', re: /^(pomoc|pomocy|co umiesz|jak to dziala|komendy)/ },
+  // Usunięcie WSZYSTKIEGO — musi stać przed zwykłym 'delete', inaczej "usuń dane" = usuń pinezkę "dane".
+  { type: 'wipe', re: /^((usun|skasuj|kasuj|wyczysc|wymaz) (wszystkie |cale |moje )?(dane|wszystko|pamiec)|zapomnij wszystko|reset)/ },
+  // Odpowiedzi na pytanie "na pewno?"
+  { type: 'confirm', re: /^(tak|potwierdzam|zgoda|na pewno)/ },
+  { type: 'cancel', re: /^(nie|anuluj|stop|zostaw|zostaw to)/ },
   { type: 'what', re: /^(co to( jest)?|co (widzisz|jest przede mna|tu jest|tam jest)|co to za)/ },
   { type: 'where', re: /^(gdzie (jest|sa|lezy|leza|stoi|stoja|zostawilem|zostawilam|polozylem|polozylam)|gdzie|znajdz|szukaj|wyszukaj|pokaz gdzie)( (moj|moja|moje|moi|mojego|moich))?/, arg: true, needArg: true },
   { type: 'room', re: /^((zmien |przelacz )?(pokoj|pokoju)( na)?|nowy pokoj|(przejdz|idz|wejdz) do( pokoju)?|jestem w( pokoju)?)/, arg: true, needArg: true },
