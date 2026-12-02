@@ -132,6 +132,31 @@ test('trafienie w ramkę: wygrywa najmniejsza', () => {
   assert.equal(C.nearestDetection(dets, 115, 140, 50).label, 'cup');
 });
 
+test('duplikaty ramek: jedna osoba = jedna ramka', () => {
+  const box = (label, score, x, y, w, h) => ({ label, score, x, y, w, h });
+  const whole = box('person', 0.9, 100, 50, 200, 500);
+  const torso = box('person', 0.6, 110, 60, 180, 220);   // cała w sylwetce
+  const head = box('person', 0.45, 160, 50, 70, 80);     // też w środku
+  const shifted = box('person', 0.5, 120, 70, 200, 500); // ta sama osoba, przesunięta (IoU wysokie)
+  assert.deepEqual(C.suppressDuplicates([torso, head, whole, shifted]), [whole]);
+
+  // dwie osoby obok siebie zostają
+  const other = box('person', 0.7, 320, 60, 200, 480);
+  assert.equal(C.suppressDuplicates([whole, other]).length, 2);
+
+  // różne klasy zostają, nawet gdy jedna leży w drugiej (kot na kanapie)
+  const couch = box('couch', 0.8, 0, 200, 600, 300), cat = box('cat', 0.7, 100, 250, 150, 100);
+  assert.equal(C.suppressDuplicates([couch, cat]).length, 2);
+
+  // prawdziwy wynik modelu ze zdjęcia burgera: fragmenty zachodzą słabo → zostają
+  const burger = [box('sandwich', 0.69, 3, 29, 398, 291), box('sandwich', 0.49, 358, 70, 117, 201), box('sandwich', 0.43, 298, 3, 179, 150)];
+  assert.equal(C.suppressDuplicates(burger).length, 3);
+
+  const o = C.boxOverlap(whole, torso);
+  near(o.contain, 1);
+  assert.deepEqual(C.boxOverlap(whole, box('x', 1, 1000, 0, 10, 10)), { iou: 0, contain: 0 });
+});
+
 // ---------------------------------------------------------------------------
 test('odległość z rozmiaru ramki', () => {
   const f = C.focalPx(480, 640);

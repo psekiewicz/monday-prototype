@@ -39,8 +39,12 @@ export const DETECT = {
   MAX_MS: 1500,             // najrzadziej co 1500 ms
   LOAD_FACTOR: 4,           // odstęp = 4 × czas ostatniej detekcji
   SCORE: 0.4,               // minimalna pewność obiektu
-  MAX_RESULTS: 6,
+  MAX_RESULTS: 8,           // z zapasem, bo część odpadnie jako duplikaty
   STALE_MS: 2500,           // po tym czasie stare ramki znikają
+  // Duplikaty: dwie ramki TEJ SAMEJ klasy to jeden obiekt, gdy pokrywają się mocno
+  // (IoU) albo gdy mniejsza leży prawie cała w większej (np. tułów w całej sylwetce).
+  DUP_IOU: 0.4,             // część wspólna / suma pól
+  DUP_CONTAIN: 0.75,        // część wspólna / pole mniejszej ramki
 };
 
 export const DIST = { DEFAULT_SIZE_M: 0.5, MIN_M: 0.3, MAX_M: 8, UNKNOWN_M: 1.5 };
@@ -230,6 +234,34 @@ export function detectionAt(dets, x, y, pad = 0) {
     }
   }
   return best;
+}
+
+/** Jak bardzo dwie ramki {x, y, w, h} na siebie zachodzą: iou i contain (względem mniejszej). */
+export function boxOverlap(a, b) {
+  const iw = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const ih = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const inter = iw * ih;
+  const areaA = a.w * a.h, areaB = b.w * b.h;
+  if (!inter || !areaA || !areaB) return { iou: 0, contain: 0 };
+  return { iou: inter / (areaA + areaB - inter), contain: inter / Math.min(areaA, areaB) };
+}
+
+/**
+ * Usuwa powtórzone ramki tego samego obiektu. Idziemy od najpewniejszej;
+ * ramkę odrzucamy, gdy mocno zachodzi na już zachowaną ramkę tej samej klasy.
+ * Różne klasy (np. kot na kanapie) zostają.
+ */
+export function suppressDuplicates(dets, iouMax = DETECT.DUP_IOU, containMax = DETECT.DUP_CONTAIN) {
+  const keep = [];
+  for (const d of [...dets].sort((a, b) => b.score - a.score)) {
+    const dup = keep.some((k) => {
+      if (k.label !== d.label) return false;
+      const o = boxOverlap(k, d);
+      return o.iou > iouMax || o.contain > containMax;
+    });
+    if (!dup) keep.push(d);
+  }
+  return keep;
 }
 
 /** Ramka, której środek jest najbliżej punktu (maks. maxDist). */

@@ -384,14 +384,14 @@ function runObjects(now) {
   try {
     S.objTs = nextTs(S.objTs);
     const res = S.objects.detectForVideo(v, S.objTs);
-    S.dets = (res.detections || [])
+    S.dets = C.suppressDuplicates((res.detections || [])
       .filter((d) => d.boundingBox && d.categories?.length)
       .map((d) => ({
         label: d.categories[0].categoryName,
         score: d.categories[0].score,
         x: d.boundingBox.originX, y: d.boundingBox.originY,
         w: d.boundingBox.width, h: d.boundingBox.height,
-      }));
+      })));
     S.detYaw = S.yaw ?? 0;
     S.detPitch = S.pitch;
     S.detAt = now;
