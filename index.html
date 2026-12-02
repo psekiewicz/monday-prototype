@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0c0b09">
+<meta name="description" content="Monday — prototyp asystenta AR: dłoń, obiekty, mapa pokoju, głos.">
+<title>Monday</title>
+<style>
+  :root {
+    --amber: #ff9f1c;
+    --bone: #f2e9d8;
+    --red: #ff5a4d;
+    --ink: #0c0b09;
+    --dim: rgba(242, 233, 216, 0.55);
+    --mono: ui-monospace, "SFMono-Regular", "Roboto Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+    /* marginesy bezpieczne (wycięcie ekranu); app.js czyta je z #safe */
+    --sat: env(safe-area-inset-top, 0px);
+    --sab: env(safe-area-inset-bottom, 0px);
+  }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--ink); color: var(--bone);
+    font: 11px/1.4 var(--mono); letter-spacing: 0.06em;
+    touch-action: manipulation;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  video, canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+  video { object-fit: cover; background: var(--ink); }
+
+  /* Teksty HUD-u: małe, z cienkim ciemnym konturem zamiast poświaty */
+  .hud { position: fixed; text-shadow: 0 0 1px var(--ink), 0 1px 1px rgba(12, 11, 9, 0.8); pointer-events: none; }
+  #room { top: calc(var(--sat) + 12px); left: 14px; text-transform: lowercase; }
+  #perf { bottom: calc(var(--sab) + 136px); right: 14px; color: var(--dim); font-size: 9px; text-align: right; }
+  #mic {
+    top: calc(var(--sat) + 15px); right: 16px;
+    width: 7px; height: 7px; border: 1px solid var(--bone); border-radius: 50%;
+    opacity: 0.35; text-shadow: none;
+  }
+  #mic.on { opacity: 1; }
+  #mic.armed { opacity: 1; background: var(--amber); border-color: var(--amber); }
+  #mic.off { opacity: 0.35; background: none; border-style: dotted; }
+
+  #caption {
+    left: 14px; bottom: calc(var(--sab) + 18px);
+    max-width: calc(100% - 170px);
+    font-size: 12px; opacity: 0; transition: opacity 0.4s;
+  }
+  #caption.show { opacity: 1; }
+  #caption.amber { color: var(--amber); }
+  #caption.red { color: var(--red); }
+
+  #card {
+    left: 14px; bottom: calc(var(--sab) + 62px);
+    max-width: calc(100% - 170px);
+    padding: 2px 0 2px 8px; border-left: 1px solid var(--amber);
+    opacity: 0; transition: opacity 0.3s;
+  }
+  #card.show { opacity: 1; }
+  #card .name { color: var(--amber); text-transform: uppercase; letter-spacing: 0.12em; }
+  #card .note { font-style: italic; }
+  #card .dim { color: var(--dim); }
+
+  /* Ekran startowy: jedno dotknięcie */
+  #safe { position: fixed; visibility: hidden; pointer-events: none;
+          padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+
+  #start {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;
+    background: var(--ink); cursor: pointer;
+    transition: opacity 0.4s;
+  }
+  #start.gone { opacity: 0; pointer-events: none; }
+  #start .name { letter-spacing: 0.5em; margin-right: -0.5em; font-size: 12px; }
+  #start .hint { color: var(--dim); font-size: 10px; }
+  #start svg { display: block; }
+  #start .tap { color: var(--amber); letter-spacing: 0.3em; margin-right: -0.3em; }
+</style>
+</head>
+<body>
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="hud"></canvas>
+
+  <div id="room" class="hud"></div>
+  <div id="perf" class="hud"></div>
+  <div id="mic" class="hud" title="mikrofon"></div>
+  <div id="card" class="hud"></div>
+  <div id="caption" class="hud"></div>
+  <div id="safe" aria-hidden="true"></div>
+
+  <div id="start" role="button" tabindex="0" aria-label="Start: dotknij, aby włączyć kamerę, mikrofon i czujniki">
+    <div class="name">MONDAY</div>
+    <svg width="88" height="88" viewBox="0 0 88 88" aria-hidden="true">
+      <circle cx="44" cy="44" r="34" fill="none" stroke="#f2e9d8" stroke-width="1"/>
+      <g stroke="#f2e9d8" stroke-width="1">
+        <line x1="44" y1="4" x2="44" y2="12"/><line x1="44" y1="76" x2="44" y2="84"/>
+        <line x1="4" y1="44" x2="12" y2="44"/><line x1="76" y1="44" x2="84" y2="44"/>
+      </g>
+      <circle cx="44" cy="44" r="2" fill="#ff9f1c"/>
+    </svg>
+    <div class="tap">dotknij</div>
+    <div class="hint">kamera · mikrofon · czujniki</div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

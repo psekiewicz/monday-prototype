@@ -1,0 +1,12 @@
+{
+  "name": "monday-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Monday — prototyp asystenta AR w przeglądarce (bez backendu, bez bundlera)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check core.js && node --check app.js && node --test test/*.test.mjs",
+    "serve": "python3 -m http.server 8000"
+  }
+}
