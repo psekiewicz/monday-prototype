@@ -1,7 +1,7 @@
 // app.js — wszystko, co dotyka przeglądarki: kamera, czujniki, modele
 // MediaPipe, rysowanie HUD-u, dotyk, mowa. Logika "na liczbach" jest w core.js.
 
-import * as C from './core.js';
+import * as C from './core.js?v=6'; // numer wersji: patrz index.html
 
 // ---------------------------------------------------------------------------
 // Ustawienia techniczne
@@ -862,7 +862,7 @@ function exec(cmd) {
     }
     case 'confirm':
     case 'cancel': say('Nie ma czego potwierdzać.'); break;
-    default: say('Nie rozumiem. Powiedz: pomoc.');
+    default: say(`Nie rozumiem: ${cmd.text}. Powiedz: pomoc.`); // powtarzamy, co usłyszeliśmy
   }
 }
 

@@ -486,7 +486,8 @@ const COMMANDS = [
   { type: 'list', re: /^(lista|wymien( wszystko)?|pokaz liste|co (zapisales|zapisalas|zapamietales|zapamietalas|pamietasz|tu mam)|jakie (sa )?(pinezki|rzeczy))/ },
   { type: 'help', re: /^(pomoc|pomocy|co umiesz|jak to dziala|komendy)/ },
   // Usunięcie WSZYSTKIEGO — musi stać przed zwykłym 'delete', inaczej "usuń dane" = usuń pinezkę "dane".
-  { type: 'wipe', re: /^((usun|skasuj|kasuj|wyczysc|wymaz) (wszystkie |cale |moje )?(dane|wszystko|pamiec)|zapomnij wszystko|reset)/ },
+  // Warianty "dane" to też typowe pomyłki rozpoznawania ("danie", "Dany"); i tak pytamy o potwierdzenie.
+  { type: 'wipe', re: /^((usun|usunac|skasuj|skasowac|kasuj|wykasuj|wyczysc|wymaz) (te |to |wszystkie |cale |moje |swoje )?(dane|danych|danie|dany|wszystko|pamiec|pamieci|pinezki)|zapomnij wszystko|reset)/ },
   // Odpowiedzi na pytanie "na pewno?"
   { type: 'confirm', re: /^(tak|potwierdzam|zgoda|na pewno)/ },
   { type: 'cancel', re: /^(nie|anuluj|stop|zostaw|zostaw to)/ },
@@ -495,7 +496,7 @@ const COMMANDS = [
   { type: 'room', re: /^((zmien |przelacz )?(pokoj|pokoju)( na)?|nowy pokoj|(przejdz|idz|wejdz) do( pokoju)?|jestem w( pokoju)?)/, arg: true, needArg: true },
   { type: 'rename', re: /^(nazwij|zmien nazwe|przemianuj)( to| ten| te| tego| ja| go| pinezke)?( na| jako)?/, arg: true, needArg: true },
   { type: 'save', re: /^(zapisz|zapamietaj|przypnij|oznacz|dodaj)( to| ten| te| tego| ta)?( jako)?/, arg: true },
-  { type: 'delete', re: /^(usun|skasuj|kasuj|wyrzuc)( to| ten| te| tego| ta| pinezke)?/, arg: true },
+  { type: 'delete', re: /^(usun|usunac|skasuj|kasuj|wyrzuc)( to| ten| te| tego| ta| pinezke)?/, arg: true },
 ].map((c) => ({ ...c, re: new RegExp(c.re.source + '(?= |$)') }));
 
 const trimPunct = (s) => s.replace(/^[\s.,!?;:"'„”«»()]+|[\s.,!?;:"'„”«»()]+$/g, '');
@@ -548,12 +549,18 @@ export function parseUtterance(text, armed = false) {
 export function pickAlternative(texts, armed = false) {
   const parsed = texts.map((t) => parseUtterance(t, armed));
   const known = (p) => p.command && p.command.type !== 'unknown';
-  return (
+  const best =
     parsed.find((p) => p.wake && known(p)) ||
     (armed && parsed.find((p) => known(p))) ||
     parsed.find((p) => p.wake) ||
-    parsed[0] || { wake: false, command: null }
-  );
+    parsed[0] || { wake: false, command: null };
+  // "usuń dane" bywa słyszane jako "usuń danie" albo "usuń te dane" i wtedy wygrywałoby zwykłe
+  // usuwanie. Jeśli KTÓRAKOLWIEK wersja to "usuń dane", wybieramy ją — i tak pyta o potwierdzenie.
+  if (best.command?.type === 'delete') {
+    const wipe = parsed.find((p) => (p.wake || armed) && p.command?.type === 'wipe');
+    if (wipe) return wipe;
+  }
+  return best;
 }
 
 // ============================================================================

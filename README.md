@@ -60,7 +60,10 @@ W konsoli przeglądarki możesz „mówić” bez mikrofonu: `monday.say('Monday
 5. Po minucie-dwóch strona działa pod `https://psekiewicz.github.io/jarvis/`.
 
 Wszystkie ścieżki w kodzie są względne (`./app.js`, `./core.js`), więc podkatalog nie wymaga zmian.
-Po aktualizacji telefon może trzymać starą wersję w pamięci podręcznej. Przeładuj stronę albo dodaj `?v=2` do adresu.
+
+**Przy każdej zmianie podbij numer wersji** w `index.html` (`app.js?v=…`) i w pierwszej linii `app.js`
+(`core.js?v=…`). GitHub Pages pozwala telefonowi trzymać stare pliki do 10 minut. Nowy numer wymusza
+pobranie świeżych plików. Test `npm test` sprawdza, czy oba numery się zgadzają.
 
 ## Gdy nie prosi o kamerę
 

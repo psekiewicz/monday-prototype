@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as C from '../core.js';
+import { readFileSync } from 'node:fs';
 
 const near = (a, b, eps = 1e-6, msg) =>
   assert.ok(Math.abs(a - b) <= eps, msg ?? `${a} ≉ ${b} (±${eps})`);
@@ -346,6 +347,28 @@ test('komendy: usuń dane (wszystko) i potwierdzenie', () => {
   assert.deepEqual(p('nie', true), { type: 'cancel' });
   assert.deepEqual(p('anuluj', true), { type: 'cancel' });
   assert.deepEqual(p('takie tam', true).type, 'unknown', 'tylko całe słowo "tak"');
+});
+
+test('komendy: usuń dane — warianty rozpoznawania mowy', () => {
+  const p = (t) => C.parseUtterance(t).command;
+  for (const t of ['Monday usuń te dane', 'Monday usuń danie', 'Monday usuń Dany', 'Monday usunąć dane',
+    'Monday usuń wszystkie pinezki', 'Monday skasować dane', 'Monday wykasuj dane', 'Monday usuń swoje dane']) {
+    assert.deepEqual(p(t), { type: 'wipe' }, t);
+  }
+  assert.deepEqual(p('Monday usunąć kubek'), { type: 'delete', arg: 'kubek' });
+  // gdy pierwsza wersja to "usuń danie" (zwykłe usuwanie), a inna to "usuń dane"
+  assert.equal(C.pickAlternative(['Monday usuń Danka', 'Monday usuń dane']).command.type, 'wipe');
+  // zwykłe usuwanie bez wersji "dane" zostaje zwykłym usuwaniem
+  assert.deepEqual(C.pickAlternative(['Monday usuń kubek', 'Monday usuń kubka']).command, { type: 'delete', arg: 'kubek' });
+});
+
+test('wersja plików: index.html i import core.js w app.js mają ten sam numer', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const v1 = html.match(/app\.js\?v=(\w+)/)?.[1];
+  const v2 = app.match(/core\.js\?v=(\w+)/)?.[1];
+  assert.ok(v1, 'brak ?v= w index.html');
+  assert.equal(v1, v2);
 });
 
 test('komendy: brak wymaganego argumentu', () => {
