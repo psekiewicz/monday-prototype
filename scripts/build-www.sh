@@ -26,4 +26,8 @@ cp index.html app.js core.js www/
 cp "$MP/vision_bundle.mjs" www/mp/
 cp "$MP/wasm/vision_wasm_internal.js" "$MP/wasm/vision_wasm_internal.wasm" www/mp/wasm/
 cp "$CACHE"/*.task "$CACHE"/*.tflite www/mp/models/
+# mowa lokalna (Vosk): biblioteka + polski model
+mkdir -p www/vendor www/models
+cp node_modules/vosk-browser/dist/vosk.js www/vendor/
+cp models/vosk-model-small-pl.tar.gz www/models/
 du -sh www

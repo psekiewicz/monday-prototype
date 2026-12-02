@@ -734,3 +734,23 @@ test('pamięć: osoby i wygląd pinezek przechodzą przez wczytywanie', () => {
   assert.deepEqual(bad.people, []);
   assert.deepEqual(C.sanitizeState({ rooms: s.rooms }).people, []);
 });
+
+test('słowo wybudzające: rozmyte dopasowanie dla lokalnego rozpoznawania', () => {
+  const w = (t) => C.parseUtterance(t).wake;
+  assert.equal(w('madej pomoc'), true);
+  assert.equal(w('mondey lista'), true);
+  assert.equal(w('man dej pomoc'), true);
+  assert.equal(w('model lista'), false, 'zwykłe słowo "model" to nie Monday');
+  assert.equal(w('monika pomoc'), false);
+  assert.equal(w('daj pomoc'), false);
+  assert.equal(C.editDistance('kot', 'kat'), 1);
+  assert.equal(C.editDistance('', 'abc'), 3);
+});
+
+test('komendy: przełączanie silnika mowy', () => {
+  const p = (t) => C.parseUtterance(t).command?.type;
+  assert.equal(p('Monday, mowa Google'), 'voiceGoogle');
+  assert.equal(p('Monday, rozpoznawanie przez google'), 'voiceGoogle');
+  assert.equal(p('Monday, mowa lokalna'), 'voiceLocal');
+  assert.equal(p('Monday, mowa offline'), 'voiceLocal');
+});

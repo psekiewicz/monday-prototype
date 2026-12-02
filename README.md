@@ -32,11 +32,11 @@ zezwól Chrome na „instalowanie nieznanych aplikacji” → Zainstaluj. Kolejn
 Czym aplikacja różni się od strony:
 
 - **modele są w środku APK** (~35 MB): obraz działa bez internetu i nie pobiera się przy każdym starcie,
-- **mowa idzie przez Androida** (SpeechRecognizer + TextToSpeech), bo silnik stron w aplikacjach (WebView)
-  nie ma rozpoznawania mowy. Bez internetu działa tylko, gdy w telefonie jest polski pakiet offline
-  (Ustawienia → Google → rozpoznawanie mowy),
-- Android przy każdym starcie słuchania gra „bip”. Aplikacja na czas słuchania wycisza dźwięki
-  **powiadomień i systemowe** i przywraca je, gdy zamkniesz/zminimalizujesz Monday,
+- model mowy Vosk też jest w środku (APK ok. 80 MB), więc lokalna mowa działa od razu i bez internetu,
+- synteza (głos Monday) idzie przez Androida (TextToSpeech), a rozpoznawanie Google — przez systemowy
+  SpeechRecognizer. Przy mowie Google Android gra „bip” przy każdym starcie słuchania; aplikacja na ten czas
+  wycisza dźwięki **powiadomień i systemowe** i przywraca je, gdy zamkniesz/zminimalizujesz Monday
+  (przy mowie lokalnej nic nie wycisza),
 - ekran nie gaśnie, obraz jest tylko pionowy,
 - podgląd konsoli (wpisy `[mowa]`, `[ślad]`): telefon kablem do komputera, w Chrome `chrome://inspect`.
 
@@ -136,6 +136,21 @@ a dwie osoby w bardzo podobnych ubraniach mogą się pomylić.
 **Dotyk** (do testów bez dłoni): dotknięcie obiektu go przypina, dotknięcie pinezki pokazuje szczegóły,
 dotknięcie małej mapy ją powiększa, a dotknięcie dużej mapy ją zamyka.
 
+**Rozpoznawanie mowy — dwa silniki** (strona i aplikacja tak samo):
+
+| | lokalne (domyślne) | Google |
+|---|---|---|
+| co to | [Vosk](https://alphacephei.com/vosk/), polski model `vosk-model-small-pl` w WebAssembly | Web Speech API / Android SpeechRecognizer |
+| gdzie liczy | w telefonie | na serwerach Google (chyba że jest pakiet offline) |
+| internet | nie (strona pobiera model ~53 MB raz i trzyma go w pamięci przeglądarki) | tak |
+| jakość | słabsza, zwłaszcza imiona i nazwy | lepsza |
+| pamięć | ~150–250 MB więcej | — |
+
+Przełączanie: **dotknij kropki mikrofonu** (prawy górny róg) albo powiedz „Monday, mowa Google” /
+„Monday, mowa lokalna”. Wybór jest zapamiętywany. Gdy lokalne się nie uruchomi, Monday sam przechodzi na Google.
+Model lokalny słyszy angielskie „Monday” różnie („madej”, „mondey”), dlatego słowo wybudzające jest
+dopasowywane z tolerancją 1 litery (`isWakeWord` w `core.js`).
+
 **Głos:** najpierw „Monday” (działa też „Jarvis”). Samo słowo uzbraja nasłuch na 7 s (kropka robi się bursztynowa),
 ale komenda może paść w tym samym zdaniu.
 
@@ -176,8 +191,8 @@ Wszystkie progi są na górze `core.js`:
 - **Mapa jest przybliżona.** Zakładamy, że stoisz w jednym miejscu. Pinezka to kierunek plus szacowana odległość.
   Pozycji nie śledzimy, więc po przejściu przez pokój pinezki „jadą” razem z tobą.
 - **Odległość** liczymy z rozmiaru ramki i typowego rozmiaru klasy. Kubek zasłonięty w połowie wyjdzie dalej, niż jest.
-- **Rozpoznawanie mowy** to Web Speech API. Chrome na Androidzie zwykle wysyła dźwięk do serwerów Google
-  (nie da się tego wyłączyć ze strony). Modele obrazu ściągają się z CDN, ale działają lokalnie w telefonie.
+- **Rozpoznawanie mowy** domyślnie działa w telefonie (Vosk). Tryb Google wysyła dźwięk do Google.
+  Modele obrazu na stronie ściągają się z CDN, ale działają lokalnie w telefonie (w APK są w środku).
 - **Telefon w pionie.** Rzutowanie pinezek nie uwzględnia obrotu wokół osi patrzenia (przechylenia na bok),
   więc przy telefonie trzymanym krzywo pinezki lekko się rozjadą.
 - Detekcja działa w głównym wątku. Na słabym telefonie może to dawać krótkie przycięcia przy każdej detekcji obiektów.
@@ -202,7 +217,11 @@ Sprawdzone automatycznie (w tym repozytorium):
   wracają z tymi samymi numerami, a „Monday, to jest Ania” → „kto to” → „To Ania.” działa także po powrocie.
   Wygląd różnych osób: podobieństwo 0,03–0,2 (próg 0,68–0,72).
 
-**Nie** sprawdzone: samo APK na telefonie (buduje je GitHub Actions; wtyczka mowy, uprawnienia, wyciszanie „bip”
+- mowa lokalna (Vosk) w Chromium z dźwiękiem z pliku (głos syntezatora espeak): „Mandej, co to jest / lista /
+  pokaż mapę / pomoc” → rozpoznane jako „madej …” i wykonane; model z pamięci podręcznej przy drugim starcie;
+  przełączanie silników komendą i kropką mikrofonu.
+
+**Nie** sprawdzone: jakość Vosk z prawdziwym głosem i hałasem (syntezator to tylko przybliżenie), samo APK na telefonie (buduje je GitHub Actions; wtyczka mowy, uprawnienia, wyciszanie „bip”
 są napisane, ale nie uruchomione na urządzeniu), rozpoznawanie tej samej osoby w ruchu i przy innym świetle
 (progi trzeba będzie stroić). Wymaga telefonu też: prawdziwy kompas i jego kierunek, uprawnienia na Androidzie/iOS,
 rozpoznawanie mowy i syntezę po polsku, wydajność na Realme Note 60, wakeLock, zachowanie GPU na Mali.

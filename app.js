@@ -1,7 +1,7 @@
 // app.js — wszystko, co dotyka przeglądarki: kamera, czujniki, modele
 // MediaPipe, rysowanie HUD-u, dotyk, mowa. Logika "na liczbach" jest w core.js.
 
-import * as C from './core.js?v=10'; // numer wersji: patrz index.html
+import * as C from './core.js?v=11'; // numer wersji: patrz index.html
 
 // ---------------------------------------------------------------------------
 // Ustawienia techniczne
@@ -318,7 +318,11 @@ async function keepAwake() {
   } catch (e) { /* nie każda przeglądarka pozwala */ }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && S.started) {
+  if (!S.started) return;
+  if (S.rec?.vosk) { // w tle nie słuchamy (bateria)
+    if (document.hidden) S.rec.ac.suspend().catch(() => {}); else S.rec.ac.resume().catch(() => {});
+  }
+  if (document.visibilityState === 'visible') {
     keepAwake();
     restartVoiceSoon();
   }
@@ -820,8 +824,15 @@ el.hud.addEventListener('click', (e) => {
       .then((r) => { if (r === 'denied') caption('Brak zgody na czujniki ruchu', { ms: 6000, important: true }); })
       .catch(() => {});
   }
+  if (S.rec?.vosk && S.rec.ac.state === 'suspended') S.rec.ac.resume().catch(() => {}); // start bez dotknięcia (po resecie)
   const view = lastView;
   const x = e.clientX, y = e.clientY;
+
+  // Kropka mikrofonu (prawy górny róg): przełącza silnik mowy lokalny ↔ Google.
+  if (x > S.W - 44 && y < S.sat + 44) {
+    setVoiceEngine(voiceEngine() === 'local' ? 'google' : 'local');
+    return;
+  }
 
   if (S.mapBig) {
     const hit = mapPinAt(x, y);
@@ -852,17 +863,192 @@ window.addEventListener('keydown', (e) => {
 // Głos
 // ---------------------------------------------------------------------------
 
+// Dwa silniki rozpoznawania mowy:
+//  'local'  — Vosk: polski model w przeglądarce/aplikacji (WebAssembly). Nic nie wychodzi z telefonu, działa bez sieci.
+//  'google' — Web Speech API (strona) albo systemowy SpeechRecognizer (APK): lepiej rozumie, ale dźwięk idzie do Google.
+// Przełączanie: dotknij kropki mikrofonu albo "Monday, mowa Google" / "Monday, mowa lokalna".
+const VOICE_KEY = 'monday.voice';
+const VOSK_VERSION = '0.0.8';
+const VOSK_JS = [
+  { src: './vendor/vosk.js', onlyNative: true },
+  { src: `https://cdn.jsdelivr.net/npm/vosk-browser@${VOSK_VERSION}/dist/vosk.js` },
+];
+const VOSK_MODEL = './models/vosk-model-small-pl.tar.gz'; // vosk-model-small-pl-0.22, spakowany jako model/…
+const VOSK_CACHE = 'monday-vosk-v1';
+
+function voiceEngine() {
+  if (S.voiceEngine) return S.voiceEngine;
+  try { S.voiceEngine = localStorage.getItem(VOICE_KEY) === 'google' ? 'google' : 'local'; } catch (e) { S.voiceEngine = 'local'; }
+  return S.voiceEngine;
+}
+
 function startVoice() {
+  if (S.voiceBlocked) return;
+  pickVoice();
+  try { speechSynthesis.onvoiceschanged = pickVoice; } catch (e) { /* brak */ }
+  if (voiceEngine() === 'local') {
+    startLocalVoice().catch((e) => {
+      console.warn('Vosk:', e);
+      stopVoice();
+      if (S.voiceBlocked) return;
+      caption('Lokalne rozpoznawanie mowy nie ruszyło — na razie Google', { ms: 6000, important: true });
+      startGoogleVoice();
+    });
+  } else {
+    startGoogleVoice();
+  }
+}
+
+/** Zatrzymuje bieżący silnik (zwalnia mikrofon). */
+function stopVoice() {
+  clearTimeout(restartTimer);
+  const r = S.rec;
+  S.rec = null;
+  if (!r) return;
+  try {
+    if (r.vosk) r.stop();
+    else if (r.native) NATIVE.stopListening();
+    else { r.onend = null; r.abort(); }
+  } catch (e) { /* już zatrzymany */ }
+}
+
+function setVoiceEngine(engine) {
+  S.voiceEngine = engine;
+  try { localStorage.setItem(VOICE_KEY, engine); } catch (e) { /* zapamięta tylko do zamknięcia */ }
+  stopVoice();
+  if (engine === 'google' && voskModel) { try { voskModel.terminate(); } catch (e) { /* ignoruj */ } voskModel = null; } // zwalnia ~150 MB
+  S.voiceBlocked = false;
+  startVoice();
+  say(engine === 'local' ? 'Mowa lokalna, bez internetu.' : 'Mowa przez Google.');
+}
+
+// ---- Vosk (lokalnie) ----
+
+let voskModel = null;
+let voskLoading = null;
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => { s.remove(); reject(new Error('nie wczytano ' + src)); };
+    document.head.appendChild(s);
+  });
+}
+
+async function loadVoskLib() {
+  if (window.Vosk) return;
+  let err;
+  for (const v of VOSK_JS) {
+    if (v.onlyNative && !window.Capacitor) continue;
+    try { await loadScript(v.src); if (window.Vosk) return; } catch (e) { err = e; }
+  }
+  throw err || new Error('brak Vosk');
+}
+
+/**
+ * Model (~53 MB) pobieramy raz: strona trzyma go w pamięci podręcznej przeglądarki (Cache API),
+ * aplikacja ma go w środku. Zwraca adres, z którego Vosk go wczyta.
+ */
+async function voskModelUrl() {
+  const url = new URL(VOSK_MODEL, location.href).href;
+  if (window.Capacitor) return url;
+  let cache = null;
+  try {
+    cache = await caches.open(VOSK_CACHE);
+    const hit = await cache.match(url);
+    if (hit) return URL.createObjectURL(await hit.blob());
+  } catch (e) { cache = null; }
+  const res = await fetch(url);
+  if (!res.ok || !res.body) throw new Error(`model mowy: HTTP ${res.status}`);
+  const total = Number(res.headers.get('content-length')) || 53e6;
+  const reader = res.body.getReader();
+  const parts = [];
+  let got = 0, shown = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    got += value.length;
+    if (performance.now() - shown > 400) {
+      shown = performance.now();
+      caption(`pobieram model mowy (tylko raz)… ${Math.min(99, Math.round((got / total) * 100))}%`, { ms: 3000 });
+    }
+  }
+  const blob = new Blob(parts, { type: 'application/gzip' });
+  try { await cache?.put(url, new Response(blob)); } catch (e) { /* brak miejsca — pobierze następnym razem */ }
+  return URL.createObjectURL(blob);
+}
+
+async function startLocalVoice() {
+  if (!voskModel) {
+    voskLoading ??= (async () => {
+      await loadVoskLib();
+      const url = await voskModelUrl();
+      caption('uruchamiam rozpoznawanie mowy…', { ms: 8000 });
+      voskModel = await window.Vosk.createModel(url, -1);
+    })().finally(() => { voskLoading = null; });
+    await voskLoading;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+  } catch (e) {
+    S.voiceBlocked = true;
+    setMic('off');
+    caption('Brak zgody na mikrofon — działa tylko dotyk i gesty', { ms: 7000, important: true });
+    throw e;
+  }
+  // 16 kHz wystarcza modelowi i mniej obciąża telefon; gdy przeglądarka nie umie — domyślna częstotliwość.
+  let ac, src;
+  try {
+    ac = new AudioContext({ sampleRate: 16000 });
+    src = ac.createMediaStreamSource(stream);
+  } catch (e) {
+    try { ac?.close(); } catch (e2) { /* ignoruj */ }
+    ac = new AudioContext();
+    src = ac.createMediaStreamSource(stream);
+  }
+  const rec = new voskModel.KaldiRecognizer(ac.sampleRate);
+  rec.on('result', (m) => {
+    const text = m.result?.text;
+    if (text) onSpeech([text]);
+  });
+  const node = ac.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = (e) => {
+    if (performance.now() < S.speakingUntil) return; // gdy Monday mówi, nie słuchamy (i oszczędzamy baterię)
+    try { rec.acceptWaveform(e.inputBuffer); } catch (err) { /* pojedyncza paczka dźwięku */ }
+  };
+  src.connect(node);
+  node.connect(ac.destination); // bez tego przeglądarka nie wywołuje onaudioprocess (wyjście jest ciche)
+  if (ac.state === 'suspended') ac.resume().catch(() => {}); // po resecie (bez dotknięcia) ruszy przy pierwszym dotyku
+  S.rec = {
+    vosk: true, ac,
+    stop() {
+      try { node.disconnect(); src.disconnect(); } catch (e) { /* ignoruj */ }
+      stream.getTracks().forEach((t) => t.stop());
+      ac.close().catch(() => {});
+      try { rec.remove(); } catch (e) { /* ignoruj */ }
+    },
+  };
+  setMic('on');
+  caption('mowa lokalna · powiedz „Monday, pomoc”', { ms: 3000 });
+}
+
+// ---- Google ----
+
+function startGoogleVoice() {
   if (NATIVE) return startNativeVoice();
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
     setMic('off');
-    caption('Ta przeglądarka nie rozpoznaje mowy', { ms: 5000, important: true });
+    caption('Ta przeglądarka nie ma rozpoznawania mowy Google', { ms: 5000, important: true });
     return;
   }
   if (S.voiceBlocked) return;
-  pickVoice();
-  try { speechSynthesis.onvoiceschanged = pickVoice; } catch (e) { /* brak */ }
 
   const rec = new SR();
   rec.lang = C.VOICE.LANG;
@@ -884,7 +1070,7 @@ function startVoice() {
       setMic('off');
       caption('Brak zgody na rozpoznawanie mowy', { ms: 5000, important: true });
     } else if (e.error === 'network') {
-      caption('Rozpoznawanie mowy potrzebuje sieci', { ms: 4000, important: true });
+      caption('Rozpoznawanie mowy Google potrzebuje sieci', { ms: 4000, important: true });
       S.restartDelay = Math.min(5000, S.restartDelay * 2);
     } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
       S.restartDelay = Math.min(5000, S.restartDelay * 2);
@@ -896,34 +1082,42 @@ function startVoice() {
   try { rec.start(); setMic('on'); } catch (e) { /* już działa */ }
 }
 
-/** Android: rozpoznawanie mowy systemu (SpeechRecognizer) przez naszą wtyczkę. */
-function startNativeVoice() {
-  if (S.voiceBlocked) return;
-  NATIVE.addListener('speech', (e) => onSpeech(e.texts || []));
+let nativeListeners = false;
+function addNativeListeners() {
+  if (nativeListeners || !NATIVE) return;
+  nativeListeners = true;
   NATIVE.addListener('ttsDone', () => (S.speakingUntil = performance.now() + 350));
+  NATIVE.addListener('speech', (e) => { if (S.rec?.native) onSpeech(e.texts || []); });
   NATIVE.addListener('speechError', (e) => {
+    if (!S.rec?.native) return;
     if (e.error === 'not-allowed') {
       S.voiceBlocked = true;
       setMic('off');
       caption('Brak zgody na mikrofon — działa tylko dotyk i gesty', { ms: 6000, important: true });
     } else if (e.error === 'network') {
-      caption('Rozpoznawanie mowy potrzebuje sieci (albo pobierz polski pakiet offline w ustawieniach Google)', { ms: 5000, important: true });
+      caption('Mowa Google potrzebuje sieci — albo przełącz na lokalną (dotknij kropki mikrofonu)', { ms: 5000, important: true });
     } else if (e.error === 'unavailable') {
       setMic('off');
-      caption('Brak usługi rozpoznawania mowy w telefonie (zainstaluj aplikację Google)', { ms: 7000, important: true });
+      caption('Brak usługi rozpoznawania mowy Google w telefonie', { ms: 7000, important: true });
     } else if (e.error === 'language') {
-      caption('Rozpoznawanie mowy nie ma języka polskiego', { ms: 6000, important: true });
+      caption('Rozpoznawanie mowy Google nie ma języka polskiego', { ms: 6000, important: true });
     }
   });
+}
+addNativeListeners(); // synteza mowy w APK zawsze idzie przez wtyczkę
+
+/** Android: rozpoznawanie mowy systemu (SpeechRecognizer → usługa Google) przez naszą wtyczkę. */
+function startNativeVoice() {
+  if (S.voiceBlocked) return;
   S.rec = { native: true };
   NATIVE.startListening({ lang: C.VOICE.LANG, muteBeep: true })
     .then(() => setMic('on'))
-    .catch((e) => { S.rec = null; setMic('off'); caption(`Mowa niedostępna (${e?.message || e})`, { ms: 6000, important: true }); });
+    .catch((e) => { S.rec = null; setMic('off'); caption(`Mowa Google niedostępna (${e?.message || e})`, { ms: 6000, important: true }); });
 }
 
 let restartTimer = 0;
 function restartVoiceSoon() {
-  if (!S.rec || S.rec.native || S.voiceBlocked || document.hidden) return; // wtyczka Android wznawia się sama
+  if (!S.rec || S.rec.native || S.rec.vosk || S.voiceBlocked || document.hidden) return; // te wznawiają się same
   clearTimeout(restartTimer);
   restartTimer = setTimeout(() => {
     try { S.rec.start(); } catch (e) { /* już działa */ }
@@ -945,7 +1139,7 @@ function onSpeech(texts) {
   exec(command);
 }
 
-const HELP = 'Powiedz: Monday, zapisz kubek. Albo: nazwij, notatka, co to, gdzie jest, to jest Ania, kto to, pokój, pokaż mapę, usuń, lista, reset.';
+const HELP = 'Powiedz: Monday, zapisz kubek. Albo: nazwij, notatka, co to, gdzie jest, to jest Ania, kto to, pokój, pokaż mapę, usuń, lista, reset, mowa Google albo mowa lokalna.';
 const ASK_ARG = {
   where: 'Czego szukasz?', room: 'Jaki pokój?', rename: 'Jak nazwać?', note: 'Jaka notatka?',
   person: 'Jak ta osoba ma na imię?', forget: 'Kogo zapomnieć?',
@@ -1098,6 +1292,8 @@ function exec(cmd) {
       break;
     }
     case 'help': say(HELP); break;
+    case 'voiceLocal': setVoiceEngine('local'); break;
+    case 'voiceGoogle': setVoiceEngine('google'); break;
     case 'wipe': {
       const pins = store.rooms.reduce((n, r) => n + r.pins.length, 0);
       say(`Reset usunie pokoje: ${store.rooms.length}, pinezki: ${pins}. Na pewno? Powiedz: tak.`, 'red');

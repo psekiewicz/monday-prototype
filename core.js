@@ -883,12 +883,37 @@ export function tokenize(text) {
     .filter((t) => t.norm);
 }
 
+// Lokalne rozpoznawanie (Vosk) słyszy obce słowo "Monday" różnie: "madej", "mondey"…
+// Dlatego oprócz listy akceptujemy słowa o 1 literę różne od tych wzorców (zaczynające się na "m").
+const FUZZY_WAKE = ['monday', 'mondej', 'mandej', 'mondaj', 'mandaj'];
+
+/** Odległość edycyjna (ile liter wstawić/usunąć/zmienić, żeby z a zrobić b). */
+export function editDistance(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0];
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return d[b.length];
+}
+
+/** Czy słowo brzmi jak "Monday"? (dokładnie z listy albo różnica o 1 literę) */
+export function isWakeWord(w, words = WAKE_WORDS) {
+  if (words.includes(w)) return true;
+  if (w.length < 5 || w[0] !== 'm') return false;
+  return FUZZY_WAKE.some((v) => editDistance(w, v) <= 1);
+}
+
 /** Szuka słowa wybudzającego (także rozbitego na dwa słowa, np. "man dej"). */
 export function findWake(tokens, words = WAKE_WORDS) {
-  const set = new Set(words);
   for (let i = 0; i < tokens.length; i++) {
-    if (set.has(tokens[i].norm)) return { index: i, len: 1 };
-    if (i + 1 < tokens.length && set.has(tokens[i].norm + tokens[i + 1].norm)) return { index: i, len: 2 };
+    if (isWakeWord(tokens[i].norm, words)) return { index: i, len: 1 };
+    if (i + 1 < tokens.length && isWakeWord(tokens[i].norm + tokens[i + 1].norm, words)) return { index: i, len: 2 };
   }
   return null;
 }
@@ -898,6 +923,9 @@ const FILLERS = new Set(['prosze', 'hej', 'hey', 'ok', 'okej', 'okay', 'no', 'a'
 // Kolejność ma znaczenie: bardziej szczegółowe wzorce wyżej.
 // Każdy wzorzec dopasowuje POCZĄTEK komendy; reszta słów to argument.
 const COMMANDS = [
+  // Silnik rozpoznawania mowy: lokalny (Vosk, bez internetu) albo Google.
+  { type: 'voiceLocal', re: /^((mowa|rozpoznawanie|sluchaj) (lokalna|lokalne|lokalnie|offline|bez internetu|wlasna|wlasne|vosk|wosk))/ },
+  { type: 'voiceGoogle', re: /^((mowa|rozpoznawanie|sluchaj) (google|gugle|gogle|guglem|google a|przez google|online))/ },
   { type: 'mapHide', re: /^(ukryj|schowaj|zamknij|zwin|zmniejsz) (mape|mapke)/ },
   { type: 'mapShow', re: /^((pokaz|otworz|powieksz|rozwin) (mape|mapke)|mapa|mapka)/ },
   { type: 'note', re: /^((dodaj |zapisz |nowa )?notatk[aeiy]|notuj|zanotuj|notka)( do (tego|niej|niego))?( ze)?/, arg: true, needArg: true },
