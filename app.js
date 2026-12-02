@@ -83,7 +83,7 @@ function saveState() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
   } catch (e) {
-    if (S.storageOk) caption('Pamięć niedostępna — pinezki znikną po zamknięciu');
+    if (S.storageOk) caption('Pamięć niedostępna — pinezki znikną po zamknięciu', { ms: 6000, important: true });
     S.storageOk = false;
   }
   el.room.textContent = C.currentRoom(store).name;
@@ -94,7 +94,12 @@ function saveState() {
 // ---------------------------------------------------------------------------
 
 let capTimer = 0;
-function caption(text, { ms = 3500, tone = '' } = {}) {
+let capImportantUntil = 0;
+/** Podpis na dole. important: ważny komunikat (błąd), którego zwykłe podpisy nie zasłonią. */
+function caption(text, { ms = 3500, tone = '', important = false } = {}) {
+  const now = performance.now();
+  if (!important && now < capImportantUntil) return;
+  capImportantUntil = important ? now + ms : 0;
   el.cap.textContent = text;
   el.cap.className = `hud show ${tone}`; // 'hud' musi zostać (to ona daje position: fixed)
   clearTimeout(capTimer);
@@ -132,7 +137,7 @@ function pickVoice() {
 
 /** Mówi i pokazuje tekst. Na czas mówienia ignorujemy mikrofon (żeby nie słyszał sam siebie). */
 function say(text, tone = '') {
-  caption(text, { ms: Math.max(3000, text.length * 90), tone });
+  caption(text, { ms: Math.max(3000, text.length * 90), tone, important: true }); // odpowiedź na pytanie wygrywa
   if (!('speechSynthesis' in window)) return;
   try {
     speechSynthesis.cancel();
@@ -151,59 +156,104 @@ function setMic(mode) {
 }
 
 // ---------------------------------------------------------------------------
-// Start: jedno dotknięcie → uprawnienia
+// Start: jedno dotknięcie → uprawnienia.
+// Bez kamery ekran startowy zostaje i mówi, co jest nie tak; kolejne dotknięcie = ponowna próba.
 // ---------------------------------------------------------------------------
 
-el.start.addEventListener('click', start, { once: true });
+const startMsg = $('start-msg');
+const startTap = $('start-tap');
 
-async function start() {
-  if (S.started) return;
-  S.started = true;
+function showStartProblem(text) {
+  startMsg.textContent = text;
+  startMsg.classList.add('err');
+  startTap.textContent = 'dotknij, aby spróbować ponownie';
+}
 
-  // 1. iOS: pozwolenie na czujniki musi paść jako pierwsze, póki trwa "gest użytkownika".
+// Przeglądarki wbudowane w aplikacje (Messenger, Instagram, Gmail…) często w ogóle nie dają kamery.
+const IN_APP = /FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|; wv\)|GSA\//i.test(navigator.userAgent);
+
+const HINT_OPEN_IN_CHROME = 'Otwórz ten adres w Chrome (nie w podglądzie z Messengera, Gmaila itp.).';
+const HINT_UNBLOCK = 'Kamera jest zablokowana dla tej strony. W Chrome: ikonka obok adresu (albo ⋮ → Ustawienia → '
+  + 'Ustawienia witryn → Kamera) → zezwól. Sprawdź też Ustawienia Androida → Aplikacje → Chrome → Uprawnienia → Aparat.';
+
+// Jeszcze przed dotknięciem: czy coś już wiadomo?
+(async () => {
+  if (!window.isSecureContext) return showStartProblem('Strona musi być otwarta przez https://');
+  if (!navigator.mediaDevices?.getUserMedia) return showStartProblem('Ta przeglądarka nie daje dostępu do kamery. ' + HINT_OPEN_IN_CHROME);
+  if (IN_APP) startMsg.textContent = 'Wygląda na przeglądarkę w aplikacji. Jeśli kamera nie ruszy: ' + HINT_OPEN_IN_CHROME;
+  try {
+    const st = await navigator.permissions.query({ name: 'camera' });
+    if (st.state === 'denied') showStartProblem(HINT_UNBLOCK);
+  } catch (e) { /* nie każda przeglądarka umie zapytać */ }
+})();
+
+el.start.addEventListener('click', onStartTap);
+
+let starting = false;
+async function onStartTap() {
+  if (starting || S.started) return;
+  starting = true;
+  startMsg.classList.remove('err');
+  startMsg.textContent = 'proszę o dostęp…';
+
+  // iOS: pozwolenie na czujniki musi paść jako pierwsze, póki trwa "gest użytkownika".
   try {
     if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-      const r = await DeviceOrientationEvent.requestPermission();
-      if (r !== 'granted') caption('Brak dostępu do czujników ruchu');
+      S.orientPermission = await DeviceOrientationEvent.requestPermission();
     }
   } catch (e) { /* stara przeglądarka */ }
 
+  const cam = await startCamera();
+  starting = false;
+  if (!cam.ok) {
+    showStartProblem(cam.msg);
+    return;
+  }
+
+  S.started = true;
   el.start.classList.add('gone');
   keepAwake();
   initOrientation();
   resize();
   requestAnimationFrame(loop);
+  if (S.orientPermission && S.orientPermission !== 'granted') caption('Brak dostępu do czujników ruchu', { important: true, ms: 6000 });
 
-  if (!window.isSecureContext) {
-    caption('Potrzebne HTTPS — kamera i mikrofon nie ruszą', { ms: 8000 });
-  }
-
-  const camOk = await startCamera();
   await askMic();
   startVoice();
-  if (camOk) loadModels();
+  loadModels();
 }
 
+/** Włącza tylną kamerę. Zwraca { ok } albo { ok: false, msg } z wyjaśnieniem po polsku. */
 async function startCamera() {
+  if (!window.isSecureContext) return { ok: false, msg: 'Strona musi być otwarta przez https://' };
   if (!navigator.mediaDevices?.getUserMedia) {
-    caption('Ta przeglądarka nie daje dostępu do kamery', { ms: 6000 });
-    return false;
+    return { ok: false, msg: 'Ta przeglądarka nie daje dostępu do kamery. ' + HINT_OPEN_IN_CHROME };
   }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: C.CAMERA.WIDTH }, height: { ideal: C.CAMERA.HEIGHT } },
-    });
-    el.video.srcObject = stream;
-    await el.video.play().catch(() => {});
-    return true;
-  } catch (e) {
-    const msg = e && e.name === 'NotAllowedError' ? 'Brak zgody na kamerę'
-      : e && e.name === 'NotFoundError' ? 'Nie znaleziono kamery'
-      : 'Kamera nie ruszyła';
-    caption(msg, { ms: 6000 });
-    return false;
+  const tries = [
+    { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: C.CAMERA.WIDTH }, height: { ideal: C.CAMERA.HEIGHT } } },
+    { audio: false, video: { facingMode: { ideal: 'environment' } } },
+    { audio: false, video: true }, // ostatnia deska ratunku: jakakolwiek kamera
+  ];
+  let err = null;
+  for (const constraints of tries) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      el.video.srcObject = stream;
+      await el.video.play().catch(() => {});
+      return { ok: true };
+    } catch (e) {
+      err = e;
+      console.warn('getUserMedia', JSON.stringify(constraints), e && e.name, e && e.message);
+      // Odmowa nie zmieni się od innych ustawień — nie ma sensu próbować dalej.
+      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) break;
+    }
   }
+  const name = err && err.name;
+  const msg = name === 'NotAllowedError' || name === 'SecurityError' ? (IN_APP ? HINT_OPEN_IN_CHROME : HINT_UNBLOCK)
+    : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'Nie znaleziono kamery.'
+    : name === 'NotReadableError' || name === 'AbortError' ? 'Kamera jest zajęta przez inną aplikację. Zamknij ją i spróbuj ponownie.'
+    : `Kamera nie ruszyła (${name || 'nieznany błąd'}).`;
+  return { ok: false, msg };
 }
 
 /** Prosimy o mikrofon od razu (jedno okienko na starcie), potem go zwalniamy dla rozpoznawania mowy. */
@@ -214,7 +264,7 @@ async function askMic() {
   } catch (e) {
     S.voiceBlocked = true;
     setMic('off');
-    caption('Brak zgody na mikrofon — działa tylko dotyk i gesty', { ms: 6000 });
+    caption('Brak zgody na mikrofon — działa tylko dotyk i gesty', { ms: 7000, important: true });
   }
 }
 
@@ -269,7 +319,7 @@ async function loadModels() {
     S.vision = await mp.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
   } catch (e) {
     console.error(e);
-    caption('Nie udało się wczytać modeli (sieć?) — działa kompas i głos', { ms: 8000 });
+    caption('Nie udało się wczytać modeli (sieć?) — działa kompas i głos', { ms: 8000, important: true });
     return;
   }
   const [hand, obj] = await Promise.allSettled([
@@ -284,9 +334,9 @@ async function loadModels() {
   if (hand.status === 'fulfilled') { S.hand = hand.value.task; S.handDelegate = hand.value.delegate; }
   if (obj.status === 'fulfilled') { S.objects = obj.value.task; S.objDelegate = obj.value.delegate; }
   if (S.hand && S.objects) caption('gotowe · powiedz „Monday, pomoc”', { ms: 4000 });
-  else if (S.objects) caption('Bez śledzenia dłoni — dotykaj obiektów', { ms: 6000 });
-  else if (S.hand) caption('Bez rozpoznawania obiektów', { ms: 6000 });
-  else caption('Modele się nie wczytały', { ms: 6000 });
+  else if (S.objects) caption('Bez śledzenia dłoni — dotykaj obiektów', { ms: 6000, important: true });
+  else if (S.hand) caption('Bez rozpoznawania obiektów', { ms: 6000, important: true });
+  else caption('Modele się nie wczytały', { ms: 6000, important: true });
 }
 
 /** Najpierw GPU, przy błędzie CPU. */
@@ -621,7 +671,7 @@ function startVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
     setMic('off');
-    caption('Ta przeglądarka nie rozpoznaje mowy', { ms: 5000 });
+    caption('Ta przeglądarka nie rozpoznaje mowy', { ms: 5000, important: true });
     return;
   }
   if (S.voiceBlocked) return;
@@ -646,9 +696,9 @@ function startVoice() {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       S.voiceBlocked = true;
       setMic('off');
-      caption('Brak zgody na rozpoznawanie mowy', { ms: 5000 });
+      caption('Brak zgody na rozpoznawanie mowy', { ms: 5000, important: true });
     } else if (e.error === 'network') {
-      caption('Rozpoznawanie mowy potrzebuje sieci', { ms: 4000 });
+      caption('Rozpoznawanie mowy potrzebuje sieci', { ms: 4000, important: true });
       S.restartDelay = Math.min(5000, S.restartDelay * 2);
     } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
       S.restartDelay = Math.min(5000, S.restartDelay * 2);

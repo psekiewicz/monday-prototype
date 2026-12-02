@@ -62,6 +62,19 @@ W konsoli przeglądarki możesz „mówić” bez mikrofonu: `monday.say('Monday
 Wszystkie ścieżki w kodzie są względne (`./app.js`, `./core.js`), więc podkatalog nie wymaga zmian.
 Po aktualizacji telefon może trzymać starą wersję w pamięci podręcznej. Przeładuj stronę albo dodaj `?v=2` do adresu.
 
+## Gdy nie prosi o kamerę
+
+Po dotknięciu „dotknij” strona prosi o kamerę. Jeśli się nie uda, ekran startowy zostaje i pisze, co jest nie tak.
+Kolejne dotknięcie to ponowna próba. Najczęstsze przyczyny:
+
+- **Kamera była kiedyś zablokowana dla tej strony.** Chrome już nie pyta, tylko od razu odmawia. Kliknij ikonkę
+  obok adresu (albo ⋮ → Ustawienia → Ustawienia witryn → Kamera) i zezwól dla `psekiewicz.github.io`.
+- **Chrome nie ma dostępu do aparatu w Androidzie:** Ustawienia → Aplikacje → Chrome → Uprawnienia → Aparat.
+- **Strona otwarta w podglądzie innej aplikacji** (Messenger, Gmail, Facebook). Te przeglądarki często w ogóle nie
+  dają kamery, więc otwórz link w Chrome.
+- **Kamera zajęta przez inną aplikację.** Zamknij aparat lub wideorozmowę.
+- **Stara wersja w pamięci podręcznej.** Dodaj do adresu `?v=3`.
+
 ## Obsługa
 
 **Start:** jedno dotknięcie. Przeglądarka zapyta o kamerę, mikrofon i (na iOS) czujniki ruchu.

@@ -74,7 +74,8 @@
   }
   #start.gone { opacity: 0; pointer-events: none; }
   #start .name { letter-spacing: 0.5em; margin-right: -0.5em; font-size: 12px; }
-  #start .hint { color: var(--dim); font-size: 10px; }
+  #start .hint { color: var(--dim); font-size: 10px; max-width: 300px; padding: 0 16px; text-align: center; line-height: 1.6; }
+  #start .hint.err { color: var(--bone); font-size: 11px; border-top: 1px solid var(--amber); padding-top: 10px; }
   #start svg { display: block; }
   #start .tap { color: var(--amber); letter-spacing: 0.3em; margin-right: -0.3em; }
 </style>
@@ -100,10 +101,21 @@
       </g>
       <circle cx="44" cy="44" r="2" fill="#ff9f1c"/>
     </svg>
-    <div class="tap">dotknij</div>
-    <div class="hint">kamera · mikrofon · czujniki</div>
+    <div class="tap" id="start-tap">dotknij</div>
+    <div class="hint" id="start-msg">kamera · mikrofon · czujniki</div>
   </div>
 
   <script type="module" src="./app.js"></script>
+  <script>
+    // Gdy app.js albo core.js się nie wczyta (sieć, stara przeglądarka), mówimy o tym zamiast milczeć.
+    window.addEventListener('load', function () {
+      setTimeout(function () {
+        if (window.monday) return;
+        var m = document.getElementById('start-msg');
+        m.textContent = 'Nie wczytał się skrypt strony. Odśwież stronę; jeśli nie pomoże, zaktualizuj Chrome.';
+        m.className = 'hint err';
+      }, 2500);
+    });
+  </script>
 </body>
 </html>
