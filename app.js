@@ -1,7 +1,7 @@
 // app.js — wszystko, co dotyka przeglądarki: kamera, czujniki, modele
 // MediaPipe, rysowanie HUD-u, dotyk, mowa. Logika "na liczbach" jest w core.js.
 
-import * as C from './core.js?v=8'; // numer wersji: patrz index.html
+import * as C from './core.js?v=9'; // numer wersji: patrz index.html
 
 // ---------------------------------------------------------------------------
 // Ustawienia techniczne
@@ -660,12 +660,12 @@ let lastView = null;
 
 el.hud.addEventListener('click', (e) => {
   if (!S.started || !lastView) return;
-  if (S.needOrientPermission) { // to dotknięcie służy tylko do zgody na czujniki
+  if (S.needOrientPermission && !S.gotAnyOrientation) {
+    // Dotknięcie to "gest", więc teraz wolno poprosić o zgodę na czujniki. Dotyk działa dalej normalnie.
     S.needOrientPermission = false;
     DeviceOrientationEvent.requestPermission()
-      .then((r) => { if (r !== 'granted') caption('Brak zgody na czujniki ruchu', { ms: 6000, important: true }); })
+      .then((r) => { if (r === 'denied') caption('Brak zgody na czujniki ruchu', { ms: 6000, important: true }); })
       .catch(() => {});
-    return;
   }
   const view = lastView;
   const x = e.clientX, y = e.clientY;
