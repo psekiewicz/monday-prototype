@@ -333,33 +333,26 @@ test('komendy: typy i argumenty', () => {
   assert.deepEqual(p('Monday pomoc'), { type: 'help' });
 });
 
-test('komendy: usuń dane (wszystko) i potwierdzenie', () => {
+test('komendy: reset (wszystkie dane) i potwierdzenie', () => {
   const p = (t, armed = false) => C.parseUtterance(t, armed).command;
-  assert.deepEqual(p('Monday usuń dane'), { type: 'wipe' });
-  assert.deepEqual(p('Monday, usuń wszystkie dane!'), { type: 'wipe' });
-  assert.deepEqual(p('Monday wyczyść pamięć'), { type: 'wipe' });
-  assert.deepEqual(p('Monday zapomnij wszystko'), { type: 'wipe' });
-  assert.deepEqual(p('Monday usuń kubek'), { type: 'delete', arg: 'kubek' }, 'zwykłe usuwanie bez zmian');
-  assert.deepEqual(p('Monday usuń danego'), { type: 'delete', arg: 'danego' }, 'tylko całe słowo "dane"');
+  for (const t of ['Monday reset', 'Monday, reset!', 'Monday resetuj', 'Monday zresetuj wszystko', 'Monday Reset danych', 'Monday riset']) {
+    assert.deepEqual(p(t), { type: 'wipe' }, t);
+  }
+  // "usuń dane" to już zwykłe usuwanie pinezki
+  assert.deepEqual(p('Monday usuń dane'), { type: 'delete', arg: 'dane' });
+  assert.deepEqual(p('Monday usuń kubek'), { type: 'delete', arg: 'kubek' });
+  assert.equal(p('Monday resetka').type, 'unknown', 'tylko całe słowo');
+  // sam "reset" bez "Monday" nic nie robi
+  assert.deepEqual(C.parseUtterance('reset'), { wake: false, command: null });
+  // wśród wersji rozpoznania wygrywa reset
+  assert.equal(C.pickAlternative(['Monday rest', 'Monday reset']).command.type, 'wipe');
+  assert.equal(C.pickAlternative(['Monday usuń kubek', 'Monday reset']).command.type, 'wipe');
   // odpowiedź po pytaniu "na pewno?" — nasłuch jest uzbrojony, więc bez "Monday"
   assert.deepEqual(p('tak', true), { type: 'confirm' });
   assert.deepEqual(p('Tak, na pewno.', true), { type: 'confirm' });
   assert.deepEqual(p('nie', true), { type: 'cancel' });
   assert.deepEqual(p('anuluj', true), { type: 'cancel' });
   assert.deepEqual(p('takie tam', true).type, 'unknown', 'tylko całe słowo "tak"');
-});
-
-test('komendy: usuń dane — warianty rozpoznawania mowy', () => {
-  const p = (t) => C.parseUtterance(t).command;
-  for (const t of ['Monday usuń te dane', 'Monday usuń danie', 'Monday usuń Dany', 'Monday usunąć dane',
-    'Monday usuń wszystkie pinezki', 'Monday skasować dane', 'Monday wykasuj dane', 'Monday usuń swoje dane']) {
-    assert.deepEqual(p(t), { type: 'wipe' }, t);
-  }
-  assert.deepEqual(p('Monday usunąć kubek'), { type: 'delete', arg: 'kubek' });
-  // gdy pierwsza wersja to "usuń danie" (zwykłe usuwanie), a inna to "usuń dane"
-  assert.equal(C.pickAlternative(['Monday usuń Danka', 'Monday usuń dane']).command.type, 'wipe');
-  // zwykłe usuwanie bez wersji "dane" zostaje zwykłym usuwaniem
-  assert.deepEqual(C.pickAlternative(['Monday usuń kubek', 'Monday usuń kubka']).command, { type: 'delete', arg: 'kubek' });
 });
 
 test('wersja plików: index.html i import core.js w app.js mają ten sam numer', () => {

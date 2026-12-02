@@ -1,7 +1,7 @@
 // app.js — wszystko, co dotyka przeglądarki: kamera, czujniki, modele
 // MediaPipe, rysowanie HUD-u, dotyk, mowa. Logika "na liczbach" jest w core.js.
 
-import * as C from './core.js?v=6'; // numer wersji: patrz index.html
+import * as C from './core.js?v=8'; // numer wersji: patrz index.html
 
 // ---------------------------------------------------------------------------
 // Ustawienia techniczne
@@ -12,6 +12,7 @@ const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSI
 const MODEL_HAND = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task';
 const MODEL_OBJECTS = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/latest/efficientdet_lite0.tflite';
 const STORE_KEY = 'monday.v1';
+const AUTOSTART_KEY = 'monday.autostart'; // ustawiane przed przeładowaniem po resecie
 
 const COL = { amber: '#ff9f1c', bone: '#f2e9d8', red: '#ff5a4d', ink: '#0c0b09' };
 const FONT = '11px ui-monospace, "SFMono-Regular", "Roboto Mono", "DejaVu Sans Mono", Menlo, monospace';
@@ -52,7 +53,7 @@ const S = {
   hold: { kind: null, progress: 0 }, fx: [],
   // głos
   rec: null, voiceBlocked: false, armedUntil: 0, speakingUntil: 0, restartDelay: 300,
-  wipePendingUntil: 0,                      // do kiedy czekamy na "tak" po "usuń dane"
+  wipePendingUntil: 0,                      // do kiedy czekamy na "tak" po "reset"
   storageOk: true,
   sat: 0, sab: 0,                           // marginesy bezpieczne (notch, pasek nawigacji)
 };
@@ -81,6 +82,7 @@ function loadState() {
 }
 
 function saveState() {
+  if (S.reloading) return; // reset w toku — nie zapisuj starego stanu z powrotem
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
   } catch (e) {
@@ -190,16 +192,19 @@ const HINT_UNBLOCK = 'Kamera jest zablokowana dla tej strony. W Chrome: ikonka o
 
 el.start.addEventListener('click', onStartTap);
 
+
 let starting = false;
-async function onStartTap() {
+async function onStartTap(e) {
+  const auto = e === 'auto'; // start po resecie, bez dotknięcia
   if (starting || S.started) return;
   starting = true;
   startMsg.classList.remove('err');
   startMsg.textContent = 'proszę o dostęp…';
 
   // iOS: pozwolenie na czujniki musi paść jako pierwsze, póki trwa "gest użytkownika".
+  // Przy starcie po resecie gestu nie ma — wtedy poprosimy o dotknięcie później, jeśli będzie trzeba.
   try {
-    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    if (!auto && orientNeedsPermission()) {
       S.orientPermission = await DeviceOrientationEvent.requestPermission();
     }
   } catch (e) { /* stara przeglądarka */ }
@@ -217,7 +222,6 @@ async function onStartTap() {
   initOrientation();
   resize();
   requestAnimationFrame(loop);
-  if (S.orientPermission && S.orientPermission !== 'granted') caption('Brak dostępu do czujników ruchu', { important: true, ms: 6000 });
 
   await askMic();
   startVoice();
@@ -286,6 +290,9 @@ document.addEventListener('visibilitychange', () => {
 // Orientacja (kompas)
 // ---------------------------------------------------------------------------
 
+const orientNeedsPermission = () =>
+  typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function';
+
 function initOrientation() {
   const handle = (e, absolute) => {
     let { alpha, beta, gamma } = e;
@@ -303,7 +310,11 @@ function initOrientation() {
   window.addEventListener('deviceorientationabsolute', (e) => { S.gotAbsolute = true; handle(e, true); });
   window.addEventListener('deviceorientation', (e) => handle(e, e.absolute === true));
   setTimeout(() => {
-    if (!S.gotAnyOrientation) caption('Brak czujników ruchu — strzałki ←→↑↓ udają obrót', { ms: 6000 });
+    if (!S.gotAnyOrientation && orientNeedsPermission()) {
+      // Przeglądarka chce zgody na czujniki, a o zgodę można prosić tylko po dotknięciu.
+      S.needOrientPermission = true;
+      caption('Dotknij ekranu, aby włączyć czujniki ruchu', { ms: 10000, important: true });
+    } else if (!S.gotAnyOrientation) caption('Brak czujników ruchu — strzałki ←→↑↓ udają obrót', { ms: 6000 });
     else if (!S.gotAbsolute) caption('Brak kompasu — kierunki względne', { ms: 5000 });
   }, 2500);
 }
@@ -624,15 +635,17 @@ function selectedPin() {
   return room.pins.find((p) => p.id === S.selectedPinId) || room.pins[room.pins.length - 1] || null;
 }
 
-/** Usuwa wszystkie pokoje i pinezki (pamięć przeglądarki też) i zaczyna od czystego stanu. */
+/**
+ * Reset: usuwa wszystkie pokoje i pinezki (pamięć przeglądarki też) i przeładowuje stronę.
+ * Po przeładowaniu Monday startuje sam (bez ekranu "dotknij"), bo zgody już są.
+ */
 function wipeAll() {
-  store = C.createState();
   try { localStorage.removeItem(STORE_KEY); } catch (e) { /* bez pamięci nie ma czego czyścić */ }
-  S.selectedPinId = null;
-  S.highlightId = null;
-  el.card.className = 'hud';
-  saveState();
-  say('Wszystko usunięte. Zaczynamy od nowa.', 'red');
+  try { sessionStorage.setItem(AUTOSTART_KEY, '1'); } catch (e) { /* wtedy po prostu pokaże się "dotknij" */ }
+  store = C.createState();
+  say('Reset. Wszystko usunięte.', 'red');
+  S.reloading = true; // nic już nie zapisujemy
+  setTimeout(() => location.reload(), 1600); // chwila na wypowiedzenie komunikatu
 }
 
 function toggleMap(show = !S.mapBig) {
@@ -647,6 +660,13 @@ let lastView = null;
 
 el.hud.addEventListener('click', (e) => {
   if (!S.started || !lastView) return;
+  if (S.needOrientPermission) { // to dotknięcie służy tylko do zgody na czujniki
+    S.needOrientPermission = false;
+    DeviceOrientationEvent.requestPermission()
+      .then((r) => { if (r !== 'granted') caption('Brak zgody na czujniki ruchu', { ms: 6000, important: true }); })
+      .catch(() => {});
+    return;
+  }
   const view = lastView;
   const x = e.clientX, y = e.clientY;
 
@@ -746,7 +766,7 @@ function onSpeech(texts) {
   exec(command);
 }
 
-const HELP = 'Powiedz: Monday, zapisz kubek. Albo: nazwij, notatka, co to, gdzie jest, pokój, pokaż mapę, usuń, lista, usuń dane.';
+const HELP = 'Powiedz: Monday, zapisz kubek. Albo: nazwij, notatka, co to, gdzie jest, pokój, pokaż mapę, usuń, lista, reset.';
 const ASK_ARG = {
   where: 'Czego szukasz?', room: 'Jaki pokój?', rename: 'Jak nazwać?', note: 'Jaka notatka?',
 };
@@ -757,7 +777,7 @@ function exec(cmd) {
   if (!view) return;
   if (cmd.missingArg) { say(ASK_ARG[cmd.type] || 'Powtórz, proszę.'); S.armedUntil = performance.now() + C.VOICE.ARM_MS; return; }
 
-  // Czekamy na potwierdzenie usunięcia danych? "tak" (albo powtórzone "usuń dane") = usuń, cokolwiek innego = anuluj.
+  // Czekamy na potwierdzenie resetu? "tak" (albo powtórzone "reset") = reset, cokolwiek innego = anuluj.
   if (performance.now() < S.wipePendingUntil) {
     S.wipePendingUntil = 0;
     if (cmd.type === 'confirm' || cmd.type === 'wipe') return wipeAll();
@@ -855,7 +875,7 @@ function exec(cmd) {
     case 'help': say(HELP); break;
     case 'wipe': {
       const pins = store.rooms.reduce((n, r) => n + r.pins.length, 0);
-      say(`Usunąć wszystko: pokoje ${store.rooms.length}, pinezki ${pins}? Powiedz: tak.`, 'red');
+      say(`Reset usunie pokoje: ${store.rooms.length}, pinezki: ${pins}. Na pewno? Powiedz: tak.`, 'red');
       // Czekamy na odpowiedź bez słowa "Monday": przez czas mówienia + zwykłe 7 s.
       S.wipePendingUntil = S.armedUntil = S.speakingUntil + C.VOICE.ARM_MS;
       break;
@@ -1178,3 +1198,12 @@ window.monday = {
 };
 
 saveState(); // pokaż nazwę pokoju
+
+// Po resecie strona przeładowuje się sama i od razu startuje (zgody na kamerę i mikrofon już są).
+// Jeśli coś się nie uda, zostaje zwykły ekran "dotknij" z opisem problemu.
+try {
+  if (sessionStorage.getItem(AUTOSTART_KEY)) {
+    sessionStorage.removeItem(AUTOSTART_KEY);
+    onStartTap('auto').then(() => { if (S.started) caption('reset · zaczynamy od nowa', { ms: 3000, tone: 'red' }); });
+  }
+} catch (e) { /* brak sessionStorage — zwykły start */ }

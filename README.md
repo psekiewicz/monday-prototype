@@ -110,7 +110,7 @@ ale komenda może paść w tym samym zdaniu.
 | pokaż mapę / ukryj mapę | |
 | usuń [nazwa] | „Monday, usuń” (pod kursorem albo ostatnią) |
 | lista | „Monday, lista” |
-| usuń dane | „Monday, usuń dane” → „Usunąć wszystko…? Powiedz: tak.” → „tak” (cokolwiek innego anuluje) |
+| reset | „Monday, reset” → „Reset usunie pokoje…, pinezki…. Na pewno? Powiedz: tak.” → „tak” → wszystko znika, strona sama się przeładowuje i startuje (cokolwiek innego niż „tak” anuluje) |
 | pomoc | „Monday, pomoc” |
 
 ## Strojenie

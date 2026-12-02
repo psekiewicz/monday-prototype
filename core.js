@@ -485,9 +485,9 @@ const COMMANDS = [
   { type: 'note', re: /^((dodaj |zapisz |nowa )?notatk[aeiy]|notuj|zanotuj|notka)( do (tego|niej|niego))?( ze)?/, arg: true, needArg: true },
   { type: 'list', re: /^(lista|wymien( wszystko)?|pokaz liste|co (zapisales|zapisalas|zapamietales|zapamietalas|pamietasz|tu mam)|jakie (sa )?(pinezki|rzeczy))/ },
   { type: 'help', re: /^(pomoc|pomocy|co umiesz|jak to dziala|komendy)/ },
-  // Usunięcie WSZYSTKIEGO — musi stać przed zwykłym 'delete', inaczej "usuń dane" = usuń pinezkę "dane".
-  // Warianty "dane" to też typowe pomyłki rozpoznawania ("danie", "Dany"); i tak pytamy o potwierdzenie.
-  { type: 'wipe', re: /^((usun|usunac|skasuj|skasowac|kasuj|wykasuj|wyczysc|wymaz) (te |to |wszystkie |cale |moje |swoje )?(dane|danych|danie|dany|wszystko|pamiec|pamieci|pinezki)|zapomnij wszystko|reset)/ },
+  // Reset = usunięcie WSZYSTKICH danych (po potwierdzeniu) i przeładowanie strony.
+  // Warianty to typowe zapisy rozpoznawania mowy pl-PL dla angielskiego "reset".
+  { type: 'wipe', re: /^(reset|resetuj|zresetuj|resed|riset|rizet|reseta)/ },
   // Odpowiedzi na pytanie "na pewno?"
   { type: 'confirm', re: /^(tak|potwierdzam|zgoda|na pewno)/ },
   { type: 'cancel', re: /^(nie|anuluj|stop|zostaw|zostaw to)/ },
@@ -554,9 +554,9 @@ export function pickAlternative(texts, armed = false) {
     (armed && parsed.find((p) => known(p))) ||
     parsed.find((p) => p.wake) ||
     parsed[0] || { wake: false, command: null };
-  // "usuń dane" bywa słyszane jako "usuń danie" albo "usuń te dane" i wtedy wygrywałoby zwykłe
-  // usuwanie. Jeśli KTÓRAKOLWIEK wersja to "usuń dane", wybieramy ją — i tak pyta o potwierdzenie.
-  if (best.command?.type === 'delete') {
+  // Jeśli KTÓRAKOLWIEK wersja to "reset", wybieramy ją (np. pierwsza wersja to "Monday, rest").
+  // To bezpieczne, bo reset i tak pyta o potwierdzenie.
+  if (best.command?.type !== 'wipe') {
     const wipe = parsed.find((p) => (p.wake || armed) && p.command?.type === 'wipe');
     if (wipe) return wipe;
   }
