@@ -1,0 +1,12 @@
+{
+  "appId": "io.github.psekiewicz.monday",
+  "appName": "Monday",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#0c0b09",
+    "webContentsDebuggingEnabled": true
+  },
+  "plugins": {
+    "SystemBars": { "style": "DARK" }
+  }
+}

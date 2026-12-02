@@ -1,16 +1,31 @@
 // app.js — wszystko, co dotyka przeglądarki: kamera, czujniki, modele
 // MediaPipe, rysowanie HUD-u, dotyk, mowa. Logika "na liczbach" jest w core.js.
 
-import * as C from './core.js?v=9'; // numer wersji: patrz index.html
+import * as C from './core.js?v=10'; // numer wersji: patrz index.html
 
 // ---------------------------------------------------------------------------
 // Ustawienia techniczne
 // ---------------------------------------------------------------------------
 
 const MP_VERSION = '1.2.3';
-const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
-const MODEL_HAND = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task';
-const MODEL_OBJECTS = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/latest/efficientdet_lite0.tflite';
+const MODELS_CDN = 'https://storage.googleapis.com/mediapipe-models';
+// Skąd brać bibliotekę i modele. W aplikacji (APK) są w środku, więc działa bez sieci;
+// gdyby czegoś brakowało, próbujemy jeszcze z internetu. W przeglądarce: tylko internet.
+const SOURCES = [
+  { name: 'lokalnie', mp: './mp', models: './mp/models', onlyNative: true },
+  { name: 'sieć', mp: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`, models: null },
+];
+const MODEL_FILES = {
+  // GestureRecognizer = punkty dłoni + sieć rozpoznająca gesty (✌ 👍 👎 ✊ 🖐 ☝).
+  gesture: ['gesture_recognizer.task', 'gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task'],
+  objects: ['efficientdet_lite0.tflite', 'object_detector/efficientdet_lite0/float16/latest/efficientdet_lite0.tflite'],
+  // ImageEmbedder = "odcisk wyglądu" wycinka obrazu; porównujemy go, żeby rozpoznać tę samą osobę/rzecz.
+  embed: ['mobilenet_v3_small.tflite', 'image_embedder/mobilenet_v3_small/float32/latest/mobilenet_v3_small.tflite'],
+};
+const modelUrl = (src, key) => (src.models ? `${src.models}/${MODEL_FILES[key][0]}` : `${MODELS_CDN}/${MODEL_FILES[key][1]}`);
+
+// Aplikacja Android (Capacitor) ma natywną wtyczkę do mowy; przeglądarka ma Web Speech API.
+const NATIVE = window.Capacitor?.Plugins?.MondayNative || null;
 const STORE_KEY = 'monday.v1';
 const AUTOSTART_KEY = 'monday.autostart'; // ustawiane przed przeładowaniem po resecie
 
@@ -42,12 +57,12 @@ const S = {
   yaw: null, pitch: 0,                      // kierunek kamery (wygładzony)
   gotAbsolute: false, gotAnyOrientation: false,
   // modele
-  vision: null, hand: null, objects: null, handDelegate: '', objDelegate: '',
+  vision: null, hand: null, objects: null, embedder: null, handDelegate: '', objDelegate: '', src: null,
   handTs: 0, objTs: 0, lastVideoTime: -1, frameNo: 0,
-  handAvgMs: 0, objMs: 0, nextObjAt: 0,
+  handAvgMs: 0, objMs: 0, embMs: 0, nextObjAt: 0, detAt: 0, embedQueue: [],
   // wyniki
-  dets: [], detYaw: 0, detPitch: 0, detAt: 0,
-  landmarks: null, gesture: { pose: 'none', cursor: null, pinchStart: false },
+  landmarks: null, gesture: { pose: 'none', fresh: false, cursor: null, pinchStart: false },
+  mlGesture: null,
   // interakcja
   mapBig: false, selectedPinId: null, highlightId: null, highlightUntil: 0,
   hold: { kind: null, progress: 0 }, fx: [],
@@ -59,10 +74,24 @@ const S = {
 };
 
 const tracker = new C.GestureTracker();
-const openHold = new C.HoldTimer(C.GESTURE.OPEN_HOLD_MS);
-const fistHold = new C.HoldTimer(C.GESTURE.FIST_HOLD_MS);
+const actions = new C.GestureActions();
+const objects = new C.Tracker(); // trwałe obiekty i osoby (z numerami)
 
 let store = loadState();
+let peopleVecs = [];   // zapamiętane osoby z rozpakowanym wyglądem: [{ id, name, vecs }]
+const pinVecCache = new Map();
+refreshPeople();
+
+function refreshPeople() {
+  peopleVecs = (store.people || []).map((p) => ({
+    id: p.id, name: p.name, vecs: p.embs.map(C.unpackEmbedding).filter(Boolean),
+  }));
+}
+function pinVec(pin) {
+  if (!pin.emb) return null;
+  if (!pinVecCache.has(pin.emb)) pinVecCache.set(pin.emb, C.unpackEmbedding(pin.emb));
+  return pinVecCache.get(pin.emb);
+}
 
 // ---------------------------------------------------------------------------
 // Pamięć (localStorage w try/catch — bez niego też działa, tylko nie pamięta)
@@ -141,6 +170,12 @@ function pickVoice() {
 /** Mówi i pokazuje tekst. Na czas mówienia ignorujemy mikrofon (żeby nie słyszał sam siebie). */
 function say(text, tone = '') {
   caption(text, { ms: Math.max(3000, text.length * 90), tone, important: true }); // odpowiedź na pytanie wygrywa
+  if (NATIVE) {
+    // Android: natywny syntezator; na czas mówienia wtyczka sama wyłącza słuchanie.
+    S.speakingUntil = performance.now() + 600 + text.length * 80;
+    NATIVE.speak({ text, lang: C.VOICE.LANG, rate: 1.05 }).catch(() => {});
+    return;
+  }
   if (!('speechSynthesis' in window)) return;
   try {
     speechSynthesis.cancel();
@@ -173,10 +208,13 @@ function showStartProblem(text) {
 }
 
 // Przeglądarki wbudowane w aplikacje (Messenger, Instagram, Gmail…) często w ogóle nie dają kamery.
-const IN_APP = /FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|; wv\)|GSA\//i.test(navigator.userAgent);
+// (Nasza aplikacja Android też jest "przeglądarką w aplikacji", ale sama daje kamerę — jej to nie dotyczy.)
+const IN_APP = !NATIVE && /FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|; wv\)|GSA\//i.test(navigator.userAgent);
 
 const HINT_OPEN_IN_CHROME = 'Otwórz ten adres w Chrome (nie w podglądzie z Messengera, Gmaila itp.).';
-const HINT_UNBLOCK = 'Kamera jest zablokowana dla tej strony. W Chrome: ikonka obok adresu (albo ⋮ → Ustawienia → '
+const HINT_UNBLOCK = NATIVE
+  ? 'Brak zgody na aparat. Ustawienia Androida → Aplikacje → Monday → Uprawnienia → Aparat → zezwól.'
+  : 'Kamera jest zablokowana dla tej strony. W Chrome: ikonka obok adresu (albo ⋮ → Ustawienia → '
   + 'Ustawienia witryn → Kamera) → zezwól. Sprawdź też Ustawienia Androida → Aplikacje → Chrome → Uprawnienia → Aparat.';
 
 // Jeszcze przed dotknięciem: czy coś już wiadomo?
@@ -325,46 +363,75 @@ function initOrientation() {
 
 async function loadModels() {
   caption('ładuję modele…', { ms: 60000 });
-  let mp;
-  try {
-    mp = await import(`${MP_BASE}/vision_bundle.mjs`);
-    S.vision = await mp.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
-  } catch (e) {
-    console.error(e);
+  let mp = null;
+  for (const src of SOURCES) {
+    if (src.onlyNative && !window.Capacitor) continue;
+    try {
+      mp = await import(`${src.mp}/vision_bundle.mjs`);
+      S.vision = await mp.FilesetResolver.forVisionTasks(`${src.mp}/wasm`);
+      S.src = src;
+      break;
+    } catch (e) {
+      console.warn('MediaPipe:', src.name, e);
+      mp = null;
+    }
+  }
+  if (!mp) {
     caption('Nie udało się wczytać modeli (sieć?) — działa kompas i głos', { ms: 8000, important: true });
     return;
   }
-  const [hand, obj] = await Promise.allSettled([
-    createTask(mp.HandLandmarker, MODEL_HAND, {
-      numHands: 1, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-    }),
-    createTask(mp.ObjectDetector, MODEL_OBJECTS, {
-      scoreThreshold: C.DETECT.SCORE, maxResults: C.DETECT.MAX_RESULTS,
-    }),
-  ]);
   S.mp = mp;
+  const [hand, obj] = await Promise.allSettled([createModel('gesture'), createModel('objects')]);
   if (hand.status === 'fulfilled') { S.hand = hand.value.task; S.handDelegate = hand.value.delegate; }
   if (obj.status === 'fulfilled') { S.objects = obj.value.task; S.objDelegate = obj.value.delegate; }
   if (S.hand && S.objects) caption('gotowe · powiedz „Monday, pomoc”', { ms: 4000 });
   else if (S.objects) caption('Bez śledzenia dłoni — dotykaj obiektów', { ms: 6000, important: true });
   else if (S.hand) caption('Bez rozpoznawania obiektów', { ms: 6000, important: true });
   else caption('Modele się nie wczytały', { ms: 6000, important: true });
+
+  // Wygląd (rozpoznawanie tych samych osób i rzeczy) — mniej pilne, wczytujemy na końcu.
+  try {
+    S.embedder = (await createModel('embed')).task;
+  } catch (e) {
+    caption('Bez rozpoznawania wyglądu — osoby i rzeczy liczone tylko po położeniu', { ms: 6000 });
+  }
 }
 
-/** Najpierw GPU, przy błędzie CPU. */
-async function createTask(Cls, modelUrl, extra, delegates = ['GPU', 'CPU']) {
+// Ustawienia każdego modelu: klasa MediaPipe, tryb pracy, opcje.
+const MODEL_SETUP = {
+  gesture: () => ({
+    Cls: S.mp.GestureRecognizer, mode: 'VIDEO', delegates: ['GPU', 'CPU'],
+    opts: {
+      numHands: 1, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+      cannedGesturesClassifierOptions: { scoreThreshold: 0.3 }, // własny próg: GESTURE.ML_MIN_SCORE
+    },
+  }),
+  objects: () => ({
+    Cls: S.mp.ObjectDetector, mode: 'VIDEO', delegates: ['GPU', 'CPU'],
+    opts: { scoreThreshold: C.DETECT.SCORE, maxResults: C.DETECT.MAX_RESULTS },
+  }),
+  // Mały model, liczony rzadko — CPU wystarczy i nie zabiera pamięci karty graficznej.
+  embed: () => ({ Cls: S.mp.ImageEmbedder, mode: 'IMAGE', delegates: ['CPU'], opts: { l2Normalize: true, quantize: false } }),
+};
+
+/** Tworzy model: najpierw z plików w aplikacji (jeśli są), potem z sieci; najpierw GPU, potem CPU. */
+async function createModel(key, delegates) {
+  const { Cls, mode, opts, delegates: def } = MODEL_SETUP[key]();
+  const srcs = SOURCES.filter((src) => (src.onlyNative ? S.src === src : true));
   let lastErr;
-  for (const delegate of delegates) {
-    try {
-      const task = await Cls.createFromOptions(S.vision, {
-        baseOptions: { modelAssetPath: modelUrl, delegate },
-        runningMode: 'VIDEO',
-        ...extra,
-      });
-      return { task, delegate };
-    } catch (e) {
-      lastErr = e;
-      console.warn(`${Cls.name} ${delegate}:`, e);
+  for (const src of srcs) {
+    for (const delegate of delegates || def) {
+      try {
+        const task = await Cls.createFromOptions(S.vision, {
+          baseOptions: { modelAssetPath: modelUrl(src, key), delegate },
+          runningMode: mode,
+          ...opts,
+        });
+        return { task, delegate };
+      } catch (e) {
+        lastErr = e;
+        console.warn(`${key} ${src.name} ${delegate}:`, e);
+      }
     }
   }
   throw lastErr;
@@ -377,10 +444,7 @@ async function fallbackToCpu(which) {
   if (isHand) S.hand = null; else S.objects = null;
   try { task?.close(); } catch (e) { /* ignoruj */ }
   try {
-    const r = await createTask(isHand ? S.mp.HandLandmarker : S.mp.ObjectDetector,
-      isHand ? MODEL_HAND : MODEL_OBJECTS,
-      isHand ? { numHands: 1 } : { scoreThreshold: C.DETECT.SCORE, maxResults: C.DETECT.MAX_RESULTS },
-      ['CPU']);
+    const r = await createModel(isHand ? 'gesture' : 'objects', ['CPU']);
     if (isHand) { S.hand = r.task; S.handDelegate = 'CPU'; } else { S.objects = r.task; S.objDelegate = 'CPU'; }
   } catch (e) {
     caption(isHand ? 'Śledzenie dłoni wyłączone' : 'Rozpoznawanie obiektów wyłączone', { ms: 5000 });
@@ -390,13 +454,15 @@ async function fallbackToCpu(which) {
 // MediaPipe wymaga rosnących znaczników czasu, osobno dla każdego zadania.
 const nextTs = (prev) => Math.max(prev + 1, Math.round(performance.now()));
 
+const camNow = () => { const F = frame(); return { yaw: S.yaw ?? 0, pitch: S.pitch, w: F.w, h: F.h }; };
+
 function runObjects(now) {
   const v = el.video;
   const t0 = performance.now();
   try {
     S.objTs = nextTs(S.objTs);
     const res = S.objects.detectForVideo(v, S.objTs);
-    S.dets = C.suppressDuplicates((res.detections || [])
+    const dets = C.suppressDuplicates((res.detections || [])
       .filter((d) => d.boundingBox && d.categories?.length)
       .map((d) => ({
         label: d.categories[0].categoryName,
@@ -404,9 +470,11 @@ function runObjects(now) {
         x: d.boundingBox.originX, y: d.boundingBox.originY,
         w: d.boundingBox.width, h: d.boundingBox.height,
       })));
-    S.detYaw = S.yaw ?? 0;
-    S.detPitch = S.pitch;
+    // Detekcje → trwałe obiekty (ten sam obiekt = ten sam numer).
+    const r = objects.update(dets, camNow(), now);
+    for (const t of r.confirmed) linkTrack(t);
     S.detAt = now;
+    queueEmbeddings(now);
   } catch (e) {
     console.warn('detekcja obiektów:', e);
     if (S.objDelegate === 'GPU') fallbackToCpu('objects'); else S.objects = null;
@@ -415,15 +483,82 @@ function runObjects(now) {
   S.nextObjAt = now + C.nextDetectInterval(S.objMs);
 }
 
+/**
+ * Wybiera ślady, którym warto policzyć wygląd (najwyżej 2 na detekcję, żeby nie przycinać):
+ * osoby bez kilku próbek, rzeczy bez żadnej, potem osoby z najstarszą próbką.
+ */
+function queueEmbeddings(now) {
+  if (!S.embedder) return;
+  const seen = objects.tracks.filter((t) => t.lastSeen === now && t.det && t.det.w >= 28 && t.det.h >= 28);
+  // najpierw te bez żadnej próbki (osoby przed rzeczami), potem osoby z 1–2 próbkami, potem stare próbki osób
+  const prio = (t) => (t.embN === 0 ? (t.label === 'person' ? 0 : 1)
+    : t.label !== 'person' ? 9 : t.embN < 3 ? 2 : now - t.embAt > 4000 ? 3 : 9);
+  S.embedQueue = seen.filter((t) => prio(t) < 9).sort((a, b) => prio(a) - prio(b)).slice(0, 2).map((t) => t.id);
+}
+
+const cropCanvas = document.createElement('canvas');
+cropCanvas.width = cropCanvas.height = 224;
+const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
+
+/** Liczy wygląd jednego śladu z bieżącej klatki. Zwraca true, gdy się udało. */
+function embedTrack(t, now) {
+  if (!S.embedder || !t) return false;
+  const F = frame();
+  const b = C.trackBox(t, S.yaw ?? 0, S.pitch, F.w, F.h); // gdzie obiekt jest TERAZ w obrazie
+  if (!b) return false;
+  const pad = 0.06;
+  const x0 = Math.max(0, b.x - b.w * pad), y0 = Math.max(0, b.y - b.h * pad);
+  const x1 = Math.min(F.w, b.x + b.w * (1 + pad)), y1 = Math.min(F.h, b.y + b.h * (1 + pad));
+  if (x1 - x0 < 20 || y1 - y0 < 20) return false;
+  const t0 = performance.now();
+  try {
+    cropCtx.drawImage(el.video, x0, y0, x1 - x0, y1 - y0, 0, 0, 224, 224);
+    const res = S.embedder.embed(cropCanvas);
+    const emb = res.embeddings?.[0]?.floatEmbedding;
+    if (!emb?.length) return false;
+    const r = objects.setEmbedding(t, emb, now);
+    if (r.reid) console.log('[ślad] rozpoznany ponownie', t.label, t.num, r.sim.toFixed(2));
+    linkTrack(t);
+  } catch (e) {
+    console.warn('wygląd:', e);
+    return false;
+  } finally {
+    const ms = performance.now() - t0;
+    S.embMs = S.embMs ? S.embMs * 0.8 + ms * 0.2 : ms;
+  }
+  return true;
+}
+
+function runEmbed(now) {
+  const id = S.embedQueue.shift();
+  embedTrack(objects.tracks.find((t) => t.id === id), now);
+}
+
+/** Łączy ślad z tym, co znamy: osobę z zapamiętanym imieniem, rzecz z pinezką. */
+function linkTrack(t) {
+  if (t.label === 'person') {
+    if (t.emb) {
+      const m = C.identifyPerson(t.emb, peopleVecs);
+      if (m && m.person.id !== t.personId) { t.personId = m.person.id; t.name = m.person.name; }
+    }
+    return;
+  }
+  const pin = C.matchPinForTrack(t, C.currentRoom(store).pins, pinVec);
+  t.pinId = pin ? pin.id : null;
+}
+
 function runHand() {
   const t0 = performance.now();
   try {
     S.handTs = nextTs(S.handTs);
-    const res = S.hand.detectForVideo(el.video, S.handTs);
+    const res = S.hand.recognizeForVideo(el.video, S.handTs);
     S.landmarks = res.landmarks?.[0] || null;
+    const top = res.gestures?.[0]?.[0];
+    S.mlGesture = S.landmarks ? (top ? { name: top.categoryName, score: top.score } : null) : null;
   } catch (e) {
     console.warn('detekcja dłoni:', e);
     S.landmarks = null;
+    S.mlGesture = null;
     if (S.handDelegate === 'GPU') fallbackToCpu('hand'); else S.hand = null;
   }
   const ms = performance.now() - t0;
@@ -432,7 +567,7 @@ function runHand() {
   if (S.handRuns > 3) S.handAvgMs = S.handAvgMs ? S.handAvgMs * 0.9 + ms * 0.1 : ms;
   // Gest liczymy tylko przy świeżym wyniku (nie w każdej klatce ekranu).
   const F = frame();
-  const g = tracker.update(S.landmarks, F.w, F.h);
+  const g = tracker.update(S.landmarks, F.w, F.h, S.mlGesture);
   S.gesture = { ...g, pinchStart: S.gesture.pinchStart || g.pinchStart };
 }
 
@@ -469,11 +604,13 @@ function loop(now) {
     S.frameNo++;
     if (S.objects && now >= S.nextObjAt) {
       runObjects(now);
+    } else if (S.embedQueue.length && S.frameNo % 2 === 0) {
+      runEmbed(now); // wygląd: między detekcjami, po jednym wycinku na klatkę
     } else if (S.hand && S.frameNo % C.handFrameStride(S.handAvgMs) === 0) {
       runHand();
     }
   }
-  if (!S.hand && S.landmarks) { S.landmarks = null; tracker.reset(); S.gesture = { pose: 'none', cursor: null, pinchStart: false }; }
+  if (!S.hand && S.landmarks) { S.landmarks = null; tracker.reset(); S.gesture = { pose: 'none', fresh: false, cursor: null, pinchStart: false }; }
 
   const view = buildView(now);
   handleGestures(view, now);
@@ -482,6 +619,7 @@ function loop(now) {
   if (S.frameNo % 15 === 0) {
     el.perf.textContent = (S.objects || S.hand)
       ? `obj ${Math.round(S.objMs)}ms ${S.objDelegate.toLowerCase()} · dłoń ${Math.round(S.handAvgMs)}ms ${S.handDelegate.toLowerCase()}`
+        + (S.embedder ? ` · wygląd ${Math.round(S.embMs)}ms` : '') + ` · ślady ${objects.confirmed.length}`
       : '';
   }
   // Stan mikrofonu: uzbrojony po słowie "Monday".
@@ -498,14 +636,20 @@ function buildView(now) {
   const fp = C.focalPx(F.w, F.h);
   const yaw = S.yaw ?? 0;
 
-  // Ramki obiektów (przesunięte o obrót od chwili detekcji) → ekran.
-  let dets = [];
-  if (now - S.detAt < C.DETECT.STALE_MS) {
-    const dYaw = C.angleDiff(yaw, S.detYaw), dPitch = S.pitch - S.detPitch;
-    dets = S.dets.map((d) => {
-      const b = C.shiftBox(d, dYaw, dPitch, fp);
-      const p = C.videoToScreen(T, b.x, b.y);
-      return { ...d, vx: b.x, vy: b.y, sx: p.x, sy: p.y, sw: b.w * T.s, sh: b.h * T.s };
+  // Obiekty (trwałe ślady) → ekran. Ślad żyje w kierunkach świata, więc po obrocie
+  // telefonu ramka zostaje na obiekcie, a nie na starym miejscu obrazu.
+  const dets = [];
+  for (const t of objects.tracks) {
+    if (!t.confirmed || now - t.lastSeen > C.TRACK.SHOW_MS) continue;
+    const b = C.trackBox(t, yaw, S.pitch, F.w, F.h);
+    if (!b) continue;
+    const p = C.videoToScreen(T, b.x, b.y);
+    const pin = t.pinId ? C.getPin(store, t.pinId)?.pin : null;
+    if (t.pinId && !pin) t.pinId = null; // pinezka usunięta
+    dets.push({
+      track: t, label: t.label, name: C.trackName(t, pin?.name), pin,
+      x: b.x, y: b.y, w: b.w, h: b.h, vx: b.x, vy: b.y,
+      sx: p.x, sy: p.y, sw: b.w * T.s, sh: b.h * T.s,
     });
   }
 
@@ -551,11 +695,9 @@ function pinAtScreen(view, x, y, r = PIN_HIT_PX) {
 
 function handleGestures(view, now) {
   const g = S.gesture;
-  S.hold = { kind: null, progress: 0 };
   if (!view.hand) {
     g.pinchStart = false;
-    openHold.update(null, now);
-    fistHold.update(null, now);
+    S.hold = actions.update(null, now).hold;
     return;
   }
 
@@ -569,34 +711,43 @@ function handleGestures(view, now) {
     else caption('tu nic nie widzę', { ms: 1500 });
   }
 
-  // Otwarta dłoń przytrzymana → duża mapa.
-  const o = openHold.update(g.pose === 'open' ? 'open' : null, now);
-  if (o.progress > 0) S.hold = { kind: 'open', progress: o.progress };
-  if (o.fired) toggleMap();
-
-  // Pięść nad pinezką przytrzymana → usuń.
-  const target = g.pose === 'fist' ? pinAtScreen(view, view.cursor.x, view.cursor.y, PIN_HIT_PX * 1.3) : null;
-  const f = fistHold.update(target ? 'fist:' + target.id : null, now);
-  if (f.progress > 0) S.hold = { kind: 'fist', progress: f.progress };
-  if (f.fired && target) deletePin(target, view);
+  // 👎 usuwa pinezkę pod kursorem albo tę z otwartej karty.
+  const target = g.pose === 'thumbDown'
+    ? pinAtScreen(view, view.cursor.x, view.cursor.y, PIN_HIT_PX * 1.6) || (cardOpen() ? selectedPin() : null)
+    : null;
+  const r = actions.update(g, now, {
+    deleteKey: target ? 'del:' + target.id : null,
+    confirmPending: now < S.wipePendingUntil,
+  });
+  S.hold = r.hold;
+  if (r.fire === 'map') toggleMap();
+  else if (r.fire === 'delete' && target) { deletePin(target, view); say(`Usunięto: ${target.name}.`, 'red'); }
+  else if (r.fire === 'confirm') { S.wipePendingUntil = 0; wipeAll(); }
 }
+
+const cardOpen = () => el.card.classList.contains('show') && !!S.selectedPinId;
 
 // ---------------------------------------------------------------------------
 // Akcje na pinezkach
 // ---------------------------------------------------------------------------
 
 function savePinFromDet(view, det, name) {
-  const cx = det.vx + det.w / 2, cy = det.vy + det.h / 2;
-  const { bearing, elev } = C.pixelToAngles(cx, cy, view.yaw, S.pitch, view.F.w, view.F.h);
+  const t = det.track;
+  const { bearing, elev } = t ? { bearing: t.bearing, elev: t.elev }
+    : C.pixelToAngles(det.vx + det.w / 2, det.vy + det.h / 2, view.yaw, S.pitch, view.F.w, view.F.h);
   const room = C.currentRoom(store);
-  const dup = C.findNearbyPin(room.pins, bearing, elev, det.label);
+  // Ten obiekt ma już pinezkę? (ślad już z nią połączony albo ta sama klasa w tym samym kierunku)
+  const dup = (det.pin && room.pins.includes(det.pin) ? det.pin : null) || C.findNearbyPin(room.pins, bearing, elev, det.label);
   if (dup && !name) {
     selectPin(dup);
     caption(`już zapisane: ${dup.name}`, { ms: 2000 });
     return dup;
   }
   const dist = C.estimateDistance(det.label, det.w, det.h, view.F.w, view.F.h);
+  if (t && !t.emb) embedTrack(t, performance.now()); // wygląd zapisujemy razem z pinezką
   const pin = C.addPin(store, { label: det.label, name, bearing, elev, dist });
+  if (t?.emb) pin.emb = C.packEmbedding(t.emb); // wygląd: pozwala odróżnić ten kubek od innego obok
+  if (t) t.pinId = pin.id;
   S.selectedPinId = pin.id;
   saveState();
   S.fx.push({ kind: 'save', x: det.sx + det.sw / 2, y: det.sy + det.sh / 2, t: performance.now() });
@@ -643,6 +794,8 @@ function wipeAll() {
   try { localStorage.removeItem(STORE_KEY); } catch (e) { /* bez pamięci nie ma czego czyścić */ }
   try { sessionStorage.setItem(AUTOSTART_KEY, '1'); } catch (e) { /* wtedy po prostu pokaże się "dotknij" */ }
   store = C.createState();
+  objects.reset();
+  refreshPeople();
   say('Reset. Wszystko usunięte.', 'red');
   S.reloading = true; // nic już nie zapisujemy
   setTimeout(() => location.reload(), 1600); // chwila na wypowiedzenie komunikatu
@@ -700,6 +853,7 @@ window.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------------------
 
 function startVoice() {
+  if (NATIVE) return startNativeVoice();
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
     setMic('off');
@@ -742,9 +896,34 @@ function startVoice() {
   try { rec.start(); setMic('on'); } catch (e) { /* już działa */ }
 }
 
+/** Android: rozpoznawanie mowy systemu (SpeechRecognizer) przez naszą wtyczkę. */
+function startNativeVoice() {
+  if (S.voiceBlocked) return;
+  NATIVE.addListener('speech', (e) => onSpeech(e.texts || []));
+  NATIVE.addListener('ttsDone', () => (S.speakingUntil = performance.now() + 350));
+  NATIVE.addListener('speechError', (e) => {
+    if (e.error === 'not-allowed') {
+      S.voiceBlocked = true;
+      setMic('off');
+      caption('Brak zgody na mikrofon — działa tylko dotyk i gesty', { ms: 6000, important: true });
+    } else if (e.error === 'network') {
+      caption('Rozpoznawanie mowy potrzebuje sieci (albo pobierz polski pakiet offline w ustawieniach Google)', { ms: 5000, important: true });
+    } else if (e.error === 'unavailable') {
+      setMic('off');
+      caption('Brak usługi rozpoznawania mowy w telefonie (zainstaluj aplikację Google)', { ms: 7000, important: true });
+    } else if (e.error === 'language') {
+      caption('Rozpoznawanie mowy nie ma języka polskiego', { ms: 6000, important: true });
+    }
+  });
+  S.rec = { native: true };
+  NATIVE.startListening({ lang: C.VOICE.LANG, muteBeep: true })
+    .then(() => setMic('on'))
+    .catch((e) => { S.rec = null; setMic('off'); caption(`Mowa niedostępna (${e?.message || e})`, { ms: 6000, important: true }); });
+}
+
 let restartTimer = 0;
 function restartVoiceSoon() {
-  if (!S.rec || S.voiceBlocked || document.hidden) return;
+  if (!S.rec || S.rec.native || S.voiceBlocked || document.hidden) return; // wtyczka Android wznawia się sama
   clearTimeout(restartTimer);
   restartTimer = setTimeout(() => {
     try { S.rec.start(); } catch (e) { /* już działa */ }
@@ -766,10 +945,20 @@ function onSpeech(texts) {
   exec(command);
 }
 
-const HELP = 'Powiedz: Monday, zapisz kubek. Albo: nazwij, notatka, co to, gdzie jest, pokój, pokaż mapę, usuń, lista, reset.';
+const HELP = 'Powiedz: Monday, zapisz kubek. Albo: nazwij, notatka, co to, gdzie jest, to jest Ania, kto to, pokój, pokaż mapę, usuń, lista, reset.';
 const ASK_ARG = {
   where: 'Czego szukasz?', room: 'Jaki pokój?', rename: 'Jak nazwać?', note: 'Jaka notatka?',
+  person: 'Jak ta osoba ma na imię?', forget: 'Kogo zapomnieć?',
 };
+
+/** Osoba, o którą chodzi: pod kursorem, najbliżej kursora, a gdy w kadrze jest jedna — ta. */
+function personInFocus(view) {
+  const people = view.dets.filter((d) => d.label === 'person');
+  if (!people.length) return null;
+  const { x, y } = view.pointer;
+  const boxes = people.map((d) => ({ x: d.sx, y: d.sy, w: d.sw, h: d.sh, ref: d }));
+  return C.detectionAt(boxes, x, y, 6)?.ref || C.nearestDetection(boxes, x, y, Math.max(S.W, S.H))?.ref || null;
+}
 
 /** Wykonuje rozpoznaną komendę głosową. */
 function exec(cmd) {
@@ -824,10 +1013,45 @@ function exec(cmd) {
         say(`To ${pin.name}${pin.note ? '. ' + pin.note : ''}.`);
       } else if (det) {
         const d = C.estimateDistance(det.label, det.w, det.h, view.F.w, view.F.h);
-        say(`To ${C.labelPl(det.label)}, ${C.distancePhrase(d)}.`);
+        say(`To ${det.name}, ${C.distancePhrase(d)}.`);
       } else {
-        say('Nic tu nie rozpoznaję.');
+        // Nic pod celownikiem — mówimy, co jest w kadrze (osoby najpierw).
+        const names = [...view.dets].sort((a, b) => (b.label === 'person') - (a.label === 'person')).map((d) => d.name);
+        say(C.sceneSummary(names));
       }
+      break;
+    }
+    case 'who': {
+      const d = personInFocus(view);
+      if (!d) return say('Nie widzę tu nikogo.');
+      if (d.track.name) return say(`To ${d.track.name}.`);
+      if (!S.embedder) return say('To osoba, ale rozpoznawanie wyglądu nie działa.');
+      say(`Nie znam tej osoby. Powiedz: Monday, to jest, i imię.`);
+      break;
+    }
+    case 'person': {
+      const d = personInFocus(view);
+      if (!d) return say('Nie widzę tu nikogo.');
+      if (!S.embedder) return say('Rozpoznawanie wyglądu nie działa, nie zapamiętam.');
+      // Świeża próbka wyglądu z tej klatki (poprzednia mogła być sprzed chwili).
+      if (!embedTrack(d.track, performance.now()) && !d.track.emb) return say('Nie widzę tej osoby wyraźnie. Spróbuj jeszcze raz.');
+      const existed = !!C.findPerson(store, cmd.arg);
+      const person = C.addPersonSample(store, cmd.arg, C.packEmbedding(d.track.emb));
+      d.track.personId = person.id;
+      d.track.name = person.name;
+      saveState();
+      refreshPeople();
+      say(existed ? `${person.name}: zapamiętałem kolejne ujęcie (${person.embs.length}).` : `Zapamiętam: ${person.name}. Powtórz to z innej strony, będę lepiej rozpoznawać.`);
+      break;
+    }
+    case 'forget': {
+      const person = C.findPerson(store, cmd.arg);
+      if (!person) return say(`Nie znam: ${cmd.arg}.`);
+      store.people = store.people.filter((p) => p !== person);
+      for (const t of objects.tracks) if (t.personId === person.id) { t.personId = null; t.name = null; }
+      saveState();
+      refreshPeople();
+      say(`Zapomniałem: ${person.name}.`);
       break;
     }
     case 'where': {
@@ -844,6 +1068,7 @@ function exec(cmd) {
     case 'room': {
       const { room, created } = C.switchRoom(store, cmd.arg);
       S.selectedPinId = null;
+      objects.reset(); // obiekty z poprzedniego pokoju nas nie obchodzą
       saveState();
       say(created ? `Nowy pokój: ${room.name}.` : `${room.name}: pinezek ${room.pins.length}.`);
       break;
@@ -925,15 +1150,17 @@ function drawDetections(c, view) {
   const hover = detAtScreen(view, view.pointer.x, view.pointer.y);
   for (const d of view.dets) {
     const on = d === hover;
+    const known = !!d.track.name; // rozpoznana osoba: imię widać zawsze (przygaszone)
     c.strokeStyle = on ? COL.amber : COL.bone;
     c.globalAlpha = on ? 1 : 0.55;
     corners(c, d.sx, d.sy, d.sw, d.sh, Math.min(14, d.sw * 0.2, d.sh * 0.2));
     c.globalAlpha = 1;
-    if (on) {
-      const dist = C.estimateDistance(d.label, d.w, d.h, view.F.w, view.F.h);
-      // nad ramką, a gdy tam jest kompas — w środku ramki
-      const ly = d.sy - 9 < S.sat + 56 ? Math.max(S.sat + 56, d.sy) + 12 : d.sy - 9;
-      label(c, `${C.labelPl(d.label)} ${C.fmtDist(dist)}`, Math.max(4, d.sx + 1), ly, COL.amber);
+    // nad ramką, a gdy tam jest kompas — w środku ramki
+    const ly = d.sy - 9 < S.sat + 56 ? Math.max(S.sat + 56, d.sy) + 12 : d.sy - 9;
+    const text = on ? `${d.name} ${C.fmtDist(C.estimateDistance(d.label, d.w, d.h, view.F.w, view.F.h))}` : known ? d.name : '';
+    if (text) {
+      const lx = C.clamp(d.sx + 1, 4, S.W - c.measureText(text).width - 6); // nie wychodzi poza ekran
+      label(c, text, lx, ly, on ? COL.amber : 'rgba(242,233,216,0.75)');
     }
   }
 }
@@ -950,7 +1177,7 @@ function corners(c, x, y, w, h, k) {
 
 function drawPins(c, view, now) {
   if (S.highlightId && now > S.highlightUntil) S.highlightId = null;
-  const fistTarget = S.hold.kind === 'fist' ? fistHold.key?.slice(5) : null;
+  const fistTarget = S.hold.kind === 'delete' ? S.hold.key?.slice(4) : null;
   const topGap = 52; // pod kompasem
   for (const p of view.pins) {
     const hl = p.pin.id === S.highlightId;
@@ -1013,11 +1240,16 @@ function drawPointer(c, view) {
     c.beginPath(); c.arc(x, y, 9, 0, Math.PI * 2); c.stroke();
     if (g.pose === 'pinch') { c.fillStyle = COL.amber; c.beginPath(); c.arc(x, y, 3, 0, Math.PI * 2); c.fill(); }
     if (S.hold.kind) {
-      c.strokeStyle = S.hold.kind === 'fist' ? COL.red : COL.amber;
+      c.strokeStyle = S.hold.kind === 'delete' ? COL.red : COL.amber;
       c.beginPath();
       c.arc(x, y, 16, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * S.hold.progress);
       c.stroke();
     }
+    // Podpowiedź pod kursorem: co zaraz się stanie, albo czemu nie.
+    const hint = S.hold.kind === 'map' ? 'mapa' : S.hold.kind === 'delete' ? 'usuń' : S.hold.kind === 'confirm' ? 'tak'
+      : !g.fresh && (g.pose === 'victory' || g.pose === 'thumbDown' || (g.pose === 'thumbUp' && performance.now() < S.wipePendingUntil)) ? 'opuść i powtórz gest'
+      : g.pose === 'thumbDown' ? 'nad pinezkę' : '';
+    if (hint) label(c, hint, x, y + 28, S.hold.kind === 'delete' ? COL.red : 'rgba(242,233,216,0.75)', 'center');
   } else {
     // celownik w środku — "kursor" dla komend głosowych
     c.strokeStyle = COL.bone;
@@ -1195,6 +1427,7 @@ window.monday = {
   get state() { return store; },
   get view() { return lastView; },
   S,
+  objects, // ślady obiektów (do podglądu w konsoli)
 };
 
 saveState(); // pokaż nazwę pokoju

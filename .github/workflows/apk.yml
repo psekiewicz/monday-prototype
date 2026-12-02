@@ -1,0 +1,72 @@
+# Buduje aplikację Android (APK) przy każdym wysłaniu zmian.
+# Gotowy plik: zakładka Releases → "Monday APK (najnowszy)" → monday.apk
+# (oraz Actions → wybrany przebieg → Artifacts).
+name: APK
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Android SDK (platforma 36)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Modele MediaPipe (pamięć podręczna)
+        uses: actions/cache@v4
+        with:
+          path: .cache/models
+          key: models-v1
+
+      - run: npm ci
+
+      - name: Testy
+        run: npm run check
+
+      - name: Budowanie APK
+        run: ./scripts/build-apk.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monday-apk
+          path: dist/monday.apk
+
+      - name: Wydanie "apk-latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Zbudowane z ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}, $(date -u '+%Y-%m-%d %H:%M') UTC. Instalacja: pobierz monday.apk na telefonie i otwórz."
+          git tag -f apk-latest
+          git push -f origin apk-latest
+          if gh release view apk-latest > /dev/null 2>&1; then
+            gh release edit apk-latest --title "Monday APK (najnowszy)" --notes "$NOTES" --prerelease
+          else
+            gh release create apk-latest --title "Monday APK (najnowszy)" --notes "$NOTES" --prerelease
+          fi
+          gh release upload apk-latest dist/monday.apk --clobber

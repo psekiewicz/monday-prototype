@@ -453,3 +453,284 @@ test('wczytywanie z localStorage: śmieci odrzucone, dobre dane zachowane', () =
   assert.equal(clean.rooms[0].pins[0].bearing, 10);
   assert.equal(clean.rooms[0].pins[0].dist, 8);
 });
+
+// ---------------------------------------------------------------------------
+// Gesty z siecią neuronową: świadome gesty, a nie "dłoń leży w kadrze"
+
+const ml = (name, score = 0.9) => ({ name, score });
+
+test('gesty (sieć): nazwy MediaPipe → pozy, niska pewność = inna', () => {
+  const m = C.handMetrics(hand({ fingers: 'open' }));
+  assert.equal(C.classifyPose(m, false, C.GESTURE, ml('Victory')), 'victory');
+  assert.equal(C.classifyPose(m, false, C.GESTURE, ml('Thumb_Down')), 'thumbDown');
+  assert.equal(C.classifyPose(m, false, C.GESTURE, ml('Open_Palm')), 'open');
+  assert.equal(C.classifyPose(m, false, C.GESTURE, ml('Victory', 0.4)), 'other');
+  assert.equal(C.classifyPose(m, false, C.GESTURE, null), 'other');
+  assert.equal(C.classifyPose(m, true, C.GESTURE, ml('Victory')), 'pinch');
+});
+
+test('gesty (zapas bez sieci): dwa palce = victory', () => {
+  const lm = hand({ fingers: 'fist' });
+  for (const b of [5, 9]) { const x = lm[b].x; lm[b + 1] = { x, y: 0.5 }; lm[b + 2] = { x, y: 0.45 }; lm[b + 3] = { x, y: 0.4 }; }
+  assert.equal(C.classifyPose(C.handMetrics(lm), false), 'victory');
+});
+
+/** Podaje ciąg (gest sieci, czas trwania) co 50 ms; zwraca odpalone akcje. */
+function runGestures(steps, ctx = {}) {
+  const t = new C.GestureTracker();
+  const a = new C.GestureActions();
+  const fired = [];
+  let now = 0;
+  for (const [name, ms] of steps) {
+    for (let k = 0; k < ms; k += 50, now += 50) {
+      const g = name ? t.update(hand({ fingers: 'open' }), 1, 1, ml(name)) : t.update(null);
+      const r = a.update(name ? g : null, now, ctx);
+      if (r.fire) fired.push(r.fire);
+    }
+  }
+  return fired;
+}
+
+test('gesty: nieruchoma otwarta dłoń przez 5 s nic nie robi', () => {
+  assert.deepEqual(runGestures([['Open_Palm', 5000]]), []);
+});
+
+test('gesty: dłoń, która wjeżdża do kadru już jako ✌, nie otwiera mapy', () => {
+  assert.deepEqual(runGestures([['Victory', 3000]]), []);
+  assert.deepEqual(runGestures([[null, 300], ['Victory', 3000]]), []);
+});
+
+test('gesty: inna poza → ✌ przytrzymane 0,8 s → mapa, raz', () => {
+  assert.deepEqual(runGestures([['None', 400], ['Victory', 3000]]), ['map']);
+  // za krótko
+  assert.deepEqual(runGestures([['None', 400], ['Victory', 500], ['None', 500]]), []);
+  // dwa razy świadomie = dwa przełączenia
+  assert.deepEqual(runGestures([['None', 400], ['Victory', 1200], ['None', 500], ['Victory', 1200]]), ['map', 'map']);
+});
+
+test('gesty: 👎 usuwa tylko, gdy jest cel; 👍 potwierdza tylko, gdy Monday czeka', () => {
+  assert.deepEqual(runGestures([['None', 400], ['Thumb_Down', 2000]]), []);
+  assert.deepEqual(runGestures([['None', 400], ['Thumb_Down', 2000]], { deleteKey: 'del:p1' }), ['delete']);
+  assert.deepEqual(runGestures([['None', 400], ['Thumb_Up', 2000]]), []);
+  assert.deepEqual(runGestures([['None', 400], ['Thumb_Up', 2000]], { confirmPending: true }), ['confirm']);
+});
+
+test('gesty: dłoń pojawiająca się już ściśnięta nie "klika"', () => {
+  const t = new C.GestureTracker({ ...C.GESTURE, CURSOR_SMOOTH: 1 });
+  const pinched = hand({ fingers: 'fist', pinch: true });
+  assert.equal(t.update(pinched, 1, 1, ml('None')).pinchStart, false);
+  t.update(hand({ fingers: 'open' }), 1, 1, ml('Open_Palm'));
+  assert.equal(t.update(pinched, 1, 1, ml('None')).pinchStart, true);
+});
+
+// ---------------------------------------------------------------------------
+// Śledzenie obiektów
+
+const W = 640, H = 480;
+/** Ramka obiektu, który w świecie jest w kierunku (bearing, elev), widziana przez kamerę (yaw, pitch). */
+function detAt(label, bearing, elev, cam, size = 80, score = 0.8) {
+  const p = C.projectDirection(bearing, elev, cam.yaw, cam.pitch, W, H);
+  return { label, score, x: p.x - size / 2, y: p.y - size * 0.75, w: size, h: size * 1.5 };
+}
+const cam0 = { yaw: 100, pitch: 0, w: W, h: H };
+
+test('śledzenie: ten sam obiekt w kolejnych detekcjach = jeden ślad z numerem', () => {
+  const tr = new C.Tracker();
+  let now = 0;
+  const ids = new Set();
+  for (let i = 0; i < 6; i++, now += 500) {
+    tr.update([detAt('person', 100 + (i % 2) * 0.5, 0, cam0)], cam0, now);
+    for (const t of tr.confirmed) ids.add(t.id);
+  }
+  assert.equal(tr.tracks.length, 1);
+  assert.equal(ids.size, 1);
+  assert.equal(tr.tracks[0].num, 1);
+});
+
+test('śledzenie: pojedyncza fałszywa detekcja nigdy się nie pokazuje', () => {
+  const tr = new C.Tracker();
+  tr.update([detAt('cup', 90, 0, cam0)], cam0, 0);
+  assert.equal(tr.confirmed.length, 0);
+  tr.update([], cam0, 3000);
+  assert.equal(tr.tracks.length, 0);
+});
+
+test('śledzenie: obrót telefonu nie tworzy nowego obiektu (ślady są w kierunkach świata)', () => {
+  const tr = new C.Tracker();
+  let now = 0;
+  for (const yaw of [100, 100, 108, 116, 124]) {
+    const cam = { ...cam0, yaw };
+    tr.update([detAt('cup', 110, -5, cam, 40)], cam, now);
+    now += 400;
+  }
+  assert.equal(tr.tracks.length, 1);
+  assert.ok(Math.abs(C.angleDiff(tr.tracks[0].bearing, 110)) < 0.5);
+});
+
+test('śledzenie: dwie osoby obok siebie = dwa ślady, numery 1 i 2', () => {
+  const tr = new C.Tracker();
+  for (let now = 0; now < 2000; now += 500) {
+    tr.update([detAt('person', 90, 0, cam0, 90), detAt('person', 110, 0, cam0, 90)], cam0, now);
+  }
+  assert.equal(tr.confirmed.length, 2);
+  assert.deepEqual(tr.confirmed.map((t) => t.num).sort(), [1, 2]);
+});
+
+test('śledzenie: dziura w detekcji (1 s) nie gubi obiektu, 3+ s w kadrze — gubi', () => {
+  const tr = new C.Tracker();
+  tr.update([detAt('cup', 100, 0, cam0, 40)], cam0, 0);
+  tr.update([detAt('cup', 100, 0, cam0, 40)], cam0, 400);
+  const id = tr.tracks[0].id;
+  tr.update([], cam0, 1400);
+  tr.update([detAt('cup', 100.5, 0, cam0, 40)], cam0, 1800);
+  assert.equal(tr.tracks[0].id, id);
+  tr.update([], cam0, 5000);
+  assert.equal(tr.tracks.length, 0);
+});
+
+test('śledzenie: obiekt poza kadrem jest pamiętany i wraca z tym samym numerem', () => {
+  const tr = new C.Tracker();
+  tr.update([detAt('chair', 100, -10, cam0, 120)], cam0, 0);
+  tr.update([detAt('chair', 100, -10, cam0, 120)], cam0, 500);
+  const id = tr.tracks[0].id;
+  const away = { ...cam0, yaw: 220 };           // odwracamy się
+  tr.update([], away, 10000);
+  tr.update([], away, 30000);
+  assert.equal(tr.tracks.length, 1, 'zaparkowany, nie usunięty');
+  tr.update([detAt('chair', 101, -10, cam0, 120)], cam0, 31000);
+  assert.equal(tr.tracks.length, 1);
+  assert.equal(tr.tracks[0].id, id);
+});
+
+test('śledzenie: osoba idąca w bok zostaje tym samym śladem (prędkość)', () => {
+  const tr = new C.Tracker();
+  let b = 80;
+  for (let now = 0; now <= 4000; now += 500, b += 6) {   // 12°/s
+    tr.update([detAt('person', b, 0, cam0, 70)], cam0, now);
+  }
+  assert.equal(tr.tracks.length, 1);
+  assert.ok(tr.tracks[0].vb > 5, `prędkość ${tr.tracks[0].vb}`);
+});
+
+test('śledzenie: klasa z głosowania (raz "wazon" nie zmienia kubka)', () => {
+  const tr = new C.Tracker();
+  const seq = ['cup', 'cup', 'vase', 'cup'];
+  seq.forEach((l, i) => tr.update([detAt(l, 100, 0, cam0, 40)], cam0, i * 400));
+  assert.equal(tr.tracks.length, 1);
+  assert.equal(tr.tracks[0].label, 'cup');
+});
+
+test('śledzenie: dwa ślady tej samej osoby w jednym miejscu łączą się w jeden', () => {
+  const tr = new C.Tracker({ ...C.TRACK, GATE_MIN_DEG: 0.1, GATE_SIZE: 0.01 }); // celowo za ciasno → powstanie drugi ślad
+  tr.update([detAt('person', 100, 0, cam0, 90)], cam0, 0);
+  tr.update([detAt('person', 101, 0, cam0, 90)], cam0, 400);
+  tr.update([detAt('person', 101, 0, cam0, 90)], cam0, 800);
+  assert.equal(tr.tracks.length, 1);
+});
+
+// Sztuczne "wyglądy": wektory podobne (ta sama osoba) i różne.
+function vec(seed, noise = 0) {
+  let s = seed;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647) - 0.5;
+  const v = Array.from({ length: 64 }, rnd);
+  let n = seed + 1;
+  return Float32Array.from(v, (x) => x + noise * (((n = (n * 48271) % 2147483647) / 2147483647) - 0.5));
+}
+
+test('wygląd: pakowanie do tekstu zachowuje podobieństwo', () => {
+  const v = vec(7);
+  const back = C.unpackEmbedding(C.packEmbedding(v));
+  assert.ok(C.cosineSim(v, back) > 0.995);
+  assert.ok(C.cosineSim(vec(7), vec(7, 0.3)) > 0.8);
+  assert.ok(C.cosineSim(vec(7), vec(99)) < 0.4);
+  assert.equal(C.unpackEmbedding('###'), null);
+});
+
+test('wygląd: osoba wychodzi i wraca → ten sam numer (re-identyfikacja)', () => {
+  const tr = new C.Tracker();
+  const a = (now, b = 100) => tr.update([detAt('person', b, 0, cam0, 90)], cam0, now);
+  a(0); a(500);
+  const first = tr.tracks[0];
+  tr.setEmbedding(first, vec(5), 500);
+  first.name = 'Ania';
+  tr.update([], cam0, 4000);                     // wyszła (w kadrze, niewidziana > LOST_MS)
+  assert.equal(tr.tracks.length, 0);
+  assert.equal(tr.lost.length, 1);
+  a(20000, 60); a(20500, 60);                     // wraca w innym miejscu
+  const back = tr.tracks[0];
+  const r = tr.setEmbedding(back, vec(5, 0.2), 20500);
+  assert.ok(r.reid);
+  assert.equal(back.id, first.id);
+  assert.equal(back.num, 1);
+  assert.equal(back.name, 'Ania');
+});
+
+test('wygląd: inna osoba w tym samym miejscu nie dostaje cudzego imienia', () => {
+  const tr = new C.Tracker();
+  const a = (now) => tr.update([detAt('person', 100, 0, cam0, 90)], cam0, now);
+  a(0); a(500);
+  tr.setEmbedding(tr.tracks[0], vec(5), 500);
+  tr.tracks[0].name = 'Ania';
+  tr.update([], cam0, 4000);
+  a(6000); a(6500);
+  const r = tr.setEmbedding(tr.tracks[0], vec(42), 6500);
+  assert.equal(r.reid, undefined);
+  assert.equal(tr.tracks[0].name, null);
+});
+
+test('wygląd: rozpoznanie zapamiętanej osoby i dopasowanie pinezki', () => {
+  const people = [{ id: 'o1', name: 'Ania', vecs: [vec(5)] }, { id: 'o2', name: 'Bartek', vecs: [vec(6)] }];
+  assert.equal(C.identifyPerson(vec(5, 0.2), people)?.person.name, 'Ania');
+  assert.equal(C.identifyPerson(vec(77), people), null);
+
+  const pins = [
+    { id: 'p1', label: 'cup', bearing: 100, elev: 0, emb: 'x' },
+    { id: 'p2', label: 'cup', bearing: 200, elev: 0 },
+  ];
+  const track = { label: 'cup', bearing: 103, elev: 1, emb: vec(5) };
+  assert.equal(C.matchPinForTrack(track, pins, () => vec(5, 0.2))?.id, 'p1');
+  assert.equal(C.matchPinForTrack(track, pins, () => vec(31)), null, 'inny kubek w tym samym miejscu');
+  assert.equal(C.matchPinForTrack({ ...track, label: 'bottle' }, pins), null);
+});
+
+test('osoby: zapamiętywanie próbek, szukanie po imieniu, nazwy śladów', () => {
+  const s = C.createState();
+  const p = C.addPersonSample(s, 'Ania', C.packEmbedding(vec(5)));
+  C.addPersonSample(s, 'ania', C.packEmbedding(vec(5, 0.2)));
+  assert.equal(s.people.length, 1);
+  assert.equal(p.embs.length, 2);
+  for (let i = 0; i < 20; i++) C.addPersonSample(s, 'Ania', C.packEmbedding(vec(i)));
+  assert.equal(p.embs.length, C.TRACK.PERSON_SAMPLES);
+  assert.equal(C.findPerson(s, 'Anię')?.id, p.id);
+  assert.equal(C.findPerson(s, 'Bartek'), null);
+
+  assert.equal(C.trackName({ label: 'person', num: 2, name: null }), 'osoba 2');
+  assert.equal(C.trackName({ label: 'person', num: 2, name: 'Ania' }), 'Ania');
+  assert.equal(C.trackName({ label: 'cup', num: 1, name: null }, 'kubek Ani'), 'kubek Ani');
+  assert.equal(C.trackName({ label: 'cup', num: 3, name: null }), 'kubek');
+  assert.equal(C.sceneSummary(['Ania', 'osoba 2', 'kubek']), 'Widzę: Ania, osoba 2 i kubek.');
+  assert.equal(C.sceneSummary([]), 'Nic tu nie rozpoznaję.');
+});
+
+test('komendy: osoby (to jest / kto to / zapomnij)', () => {
+  const p = (t) => C.parseUtterance(t).command;
+  assert.deepEqual(p('Monday, to jest Ania'), { type: 'person', arg: 'Ania' });
+  assert.deepEqual(p('Monday poznaj Bartka'), { type: 'person', arg: 'Bartka' });
+  assert.deepEqual(p('Monday, to jest'), { type: 'person', missingArg: true });
+  assert.equal(p('Monday, kto to jest?').type, 'who');
+  assert.equal(p('Monday, co to jest?').type, 'what');
+  assert.deepEqual(p('Monday, zapomnij Anię'), { type: 'forget', arg: 'Anię' });
+});
+
+test('pamięć: osoby i wygląd pinezek przechodzą przez wczytywanie', () => {
+  const s = C.createState();
+  C.addPersonSample(s, 'Ania', C.packEmbedding(vec(5)));
+  C.addPin(s, { label: 'cup', bearing: 10, elev: 0, dist: 1, emb: C.packEmbedding(vec(3)) });
+  const back = C.sanitizeState(JSON.parse(JSON.stringify(s)));
+  assert.equal(back.people[0].name, 'Ania');
+  assert.equal(back.people[0].embs.length, 1);
+  assert.ok(back.rooms[0].pins[0].emb);
+  const bad = C.sanitizeState({ ...JSON.parse(JSON.stringify(s)), people: [{ id: 1 }, { id: 'x', name: 'Z', embs: ['<script>'] }] });
+  assert.deepEqual(bad.people, []);
+  assert.deepEqual(C.sanitizeState({ rooms: s.rooms }).people, []);
+});

@@ -1,2 +1,6 @@
 node_modules/
 .DS_Store
+# składane przez scripts/build-www.sh i scripts/build-apk.sh
+www/
+dist/
+.cache/

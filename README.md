@@ -2,7 +2,8 @@
 
 Prototyp asystenta AR w przeglądarce telefonu. Kamera widzi obiekty, dłoń steruje
 gestami, telefon wie, w którą stronę patrzysz, a głosem pytasz „Monday, gdzie są klucze?”.
-Wszystko w jednej stronie, bez backendu, bez bundlera i bez kluczy API.
+Wszystko w jednej stronie, bez backendu, bez bundlera i bez kluczy API. Ta sama strona działa też
+jako aplikacja Android (APK), z modelami w środku.
 
 Interfejs udaje docelowe okulary AR: cienkie linie, małe etykiety, żadnych paneli.
 
@@ -14,6 +15,32 @@ Interfejs udaje docelowe okulary AR: cienkie linie, małe etykiety, żadnych pan
 | `core.js` | czyste funkcje (kąty, rzutowanie, gesty, komendy, pokoje). **Na górze są progi do strojenia.** |
 | `app.js` | przeglądarka: kamera, czujniki, MediaPipe, rysowanie, dotyk, mowa |
 | `test/core.test.mjs` | testy `core.js` w Node |
+| `android/` | projekt aplikacji Android (Capacitor); `MondayNativePlugin.java` = mowa po polsku |
+| `scripts/build-www.sh`, `scripts/build-apk.sh` | składanie aplikacji (strona + MediaPipe + modele → APK) |
+| `.github/workflows/apk.yml` | GitHub Actions: buduje APK przy każdym wysłaniu zmian |
+
+## Aplikacja Android (APK)
+
+APK buduje się samo na GitHubie (Actions) po każdym `git push`. Gotowy plik leży w
+**Releases → „Monday APK (najnowszy)” → `monday.apk`**:
+`https://github.com/psekiewicz/monday-prototype/releases/tag/apk-latest`.
+
+Instalacja na telefonie: otwórz ten link w Chrome na telefonie → pobierz `monday.apk` → otwórz →
+zezwól Chrome na „instalowanie nieznanych aplikacji” → Zainstaluj. Kolejne wersje instalują się na starą
+(ten sam klucz podpisu), dane zostają.
+
+Czym aplikacja różni się od strony:
+
+- **modele są w środku APK** (~35 MB): obraz działa bez internetu i nie pobiera się przy każdym starcie,
+- **mowa idzie przez Androida** (SpeechRecognizer + TextToSpeech), bo silnik stron w aplikacjach (WebView)
+  nie ma rozpoznawania mowy. Bez internetu działa tylko, gdy w telefonie jest polski pakiet offline
+  (Ustawienia → Google → rozpoznawanie mowy),
+- Android przy każdym starcie słuchania gra „bip”. Aplikacja na czas słuchania wycisza dźwięki
+  **powiadomień i systemowe** i przywraca je, gdy zamkniesz/zminimalizujesz Monday,
+- ekran nie gaśnie, obraz jest tylko pionowy,
+- podgląd konsoli (wpisy `[mowa]`, `[ślad]`): telefon kablem do komputera, w Chrome `chrome://inspect`.
+
+Lokalnie (Node 22, Java 21, Android SDK z platformą 36): `npm ci && npm run apk` → `dist/monday.apk`.
 
 ## Uruchomienie
 
@@ -88,10 +115,23 @@ Kolejne dotknięcie to ponowna próba. Najczęstsze przyczyny:
 |---|---|
 | szczypnięcie (kciuk + wskazujący) nad obiektem | zapisuje go jako pinezkę |
 | szczypnięcie nad pinezką | pokazuje jej szczegóły |
-| otwarta dłoń, ~1,2 s | przełącza dużą mapę |
-| pięść nad pinezką, ~1 s | usuwa pinezkę (czerwony pierścień) |
+| ✌ dwa palce, ~0,8 s | przełącza dużą mapę |
+| 👎 kciuk w dół nad pinezką (albo przy otwartej karcie), ~1 s | usuwa pinezkę (czerwony pierścień) |
+| 👍 kciuk w górę, ~0,7 s | „tak” — potwierdza reset |
+
+Pozy rozpoznaje sieć neuronowa (MediaPipe GestureRecognizer), a nie liczenie palców.
+**Gest liczy się tylko wtedy, gdy go zrobisz**: dłoń musi być już w kadrze w innej pozie i dopiero wtedy
+przejść w ✌/👎/👍. Dłoń, która po prostu leży w kadrze albo wjeżdża do niego już ułożona, nic nie robi
+(pod kursorem pojawi się wtedy „opuść i powtórz gest”). Otwarta dłoń i pięść nie mają żadnej akcji.
 
 Kursor to punkt między czubkiem kciuka a wskazującego. Bez dłoni kursorem jest celownik na środku ekranu.
+
+**Obiekty i osoby** są śledzone: każdy prawdziwy obiekt to jeden „ślad” z numerem (osoba 1, osoba 2…),
+także gdy detektor raz go nie zobaczy albo gdy obrócisz telefon i wrócisz. Do tego sieć MobileNet liczy
+„odcisk wyglądu” każdego obiektu, więc osoba, która wyszła z kadru i wróciła, dostaje ten sam numer,
+a zapamiętana osoba („Monday, to jest Ania”) jest rozpoznawana z imienia. Rozpoznawanie jest po
+**wyglądzie całej sylwetki (ubranie, kolory)**, nie po twarzy: po przebraniu się Ania będzie „nową” osobą,
+a dwie osoby w bardzo podobnych ubraniach mogą się pomylić.
 
 **Dotyk** (do testów bez dłoni): dotknięcie obiektu go przypina, dotknięcie pinezki pokazuje szczegóły,
 dotknięcie małej mapy ją powiększa, a dotknięcie dużej mapy ją zamyka.
@@ -104,7 +144,10 @@ ale komenda może paść w tym samym zdaniu.
 | zapisz [nazwa] | „Monday, zapisz kubek Ani” |
 | nazwij [nazwa] | „Monday, nazwij Mruczek” (ostatnia/wybrana pinezka) |
 | notatka [tekst] | „Monday, notatka podlać we wtorek” |
-| co to | „Monday, co to jest?” |
+| co to | „Monday, co to jest?” (bez niczego pod celownikiem: „Widzę: Ania, osoba 2 i kubek.”) |
+| to jest [imię] | „Monday, to jest Ania” — zapamiętuje wygląd osoby pod celownikiem (powtórz z innej strony = lepiej) |
+| kto to | „Monday, kto to?” → „To Ania.” |
+| zapomnij [imię] | „Monday, zapomnij Anię” |
 | gdzie jest [nazwa] | „Monday, gdzie są moje klucze?” → „klucze: po prawej, około 2 metrów” |
 | pokój [nazwa] | „Monday, pokój kuchnia” (tworzy, jeśli nie ma) |
 | pokaż mapę / ukryj mapę | |
@@ -123,6 +166,8 @@ Wszystkie progi są na górze `core.js`:
 - `CAMERA.FOV_LONG_DEG`: założone pole widzenia (66°). Gdy odległości wychodzą systematycznie za duże albo
   za małe, popraw je tutaj,
 - `CLASS_SIZE_M`: typowe rozmiary obiektów do szacowania odległości,
+- `TRACK`: śledzenie i rozpoznawanie. `REID_SIM` / `PERSON_SIM` to progi podobieństwa wyglądu
+  (0..1). Gdy Monday myli osoby — podnieś; gdy nie poznaje tej samej osoby — obniż,
 - `WAKE_WORDS`: warianty „Monday”. Jeśli telefon słyszy je inaczej, podłącz go do komputera, otwórz
   `chrome://inspect` i zobacz w konsoli wpisy `[mowa]`, a potem dopisz brakujący wariant.
 
@@ -141,7 +186,8 @@ Wszystkie progi są na górze `core.js`:
 
 Sprawdzone automatycznie (w tym repozytorium):
 
-- `node --check` dla `core.js` i `app.js`; 40 testów `core.js` przechodzi: kąty, kompensacja pochylenia,
+- `node --check` dla `core.js` i `app.js`; 66 testów `core.js` przechodzi (m.in. śledzenie obiektów, ponowne
+  rozpoznanie osoby, gesty z siecią: nieruchoma dłoń nic nie robi): kąty, kompensacja pochylenia,
   rzutowanie i jego odwrotność, `object-fit: cover`, odległość, gesty z histerezą, przytrzymania,
   parsowanie komend, odmiana nazw, pokoje, wczytywanie z pamięci,
 - strona w headless Chromium z fałszywą kamerą (zdjęcie kota, psa i dłoni):
@@ -150,10 +196,15 @@ Sprawdzone automatycznie (w tym repozytorium):
   - dotknięcie przypina obiekt dokładnie w miejscu dotknięcia,
   - komendy głosowe (przez `monday.say`) i zmiana pokoju działają, a stan przetrwał przeładowanie,
   - po obrocie (sztuczne `deviceorientationabsolute`) pinezka zamienia się w strzałkę przy krawędzi,
-- łańcuch gestów z podstawionymi punktami dłoni: szczypnięcie zapisuje, pięść po 1 s usuwa,
-  otwarta dłoń po 1,2 s otwiera mapę i nie przełącza jej w kółko.
+- łańcuch gestów z podstawionymi wynikami sieci: otwarta dłoń leżąca 5 s nic nie robi, dłoń wjeżdżająca jako ✌
+  nic nie robi, świadome ✌ otwiera/zamyka mapę raz, szczypnięcie zapisuje, 👎 nad pinezką usuwa,
+- śledzenie na zdjęciu z 3 osobami: przez 5 s te same 4 numery (3 osoby + krawat); po „wyjściu” wszystkich
+  wracają z tymi samymi numerami, a „Monday, to jest Ania” → „kto to” → „To Ania.” działa także po powrocie.
+  Wygląd różnych osób: podobieństwo 0,03–0,2 (próg 0,68–0,72).
 
-**Nie** sprawdzone (wymaga telefonu): prawdziwy kompas i jego kierunek, uprawnienia na Androidzie/iOS,
+**Nie** sprawdzone: samo APK na telefonie (buduje je GitHub Actions; wtyczka mowy, uprawnienia, wyciszanie „bip”
+są napisane, ale nie uruchomione na urządzeniu), rozpoznawanie tej samej osoby w ruchu i przy innym świetle
+(progi trzeba będzie stroić). Wymaga telefonu też: prawdziwy kompas i jego kierunek, uprawnienia na Androidzie/iOS,
 rozpoznawanie mowy i syntezę po polsku, wydajność na Realme Note 60, wakeLock, zachowanie GPU na Mali.
 
 ## Lista do sprawdzenia na telefonie
@@ -166,7 +217,10 @@ rozpoznawanie mowy i syntezę po polsku, wydajność na Realme Note 60, wakeLock
 - [ ] Zapisz pinezkę, obróć się o 90° i wróć. Pinezka wraca w to samo miejsce obrazu.
 - [ ] Gdy pinezka jest poza kadrem, przy krawędzi widać strzałkę we właściwą stronę.
 - [ ] Szczypnięcie nad obiektem zapisuje go (bez fałszywych szczypnięć przy zaciskaniu pięści).
-- [ ] Otwarta dłoń ~1,2 s przełącza mapę, a pięść ~1 s nad pinezką ją usuwa.
+- [ ] Dłoń leżąca w kadrze nic nie robi; ✌ (zrobione w kadrze) ~0,8 s przełącza mapę; 👎 nad pinezką ją usuwa.
+- [ ] Jedna osoba = jedna ramka z jednym numerem, także gdy chodzi; po wyjściu i powrocie ten sam numer.
+- [ ] „Monday, to jest …” a potem „kto to” zwraca imię; po odwróceniu się i powrocie nadal.
+- [ ] APK: instaluje się, pyta o aparat i mikrofon, modele ładują się bez internetu, „Monday, pomoc” działa.
 - [ ] „Monday” zapala bursztynową kropkę; „Monday, zapisz kubek” działa w jednym zdaniu.
 - [ ] „Monday, gdzie jest kubek” odpowiada kierunkiem i odległością, a pinezka pulsuje.
 - [ ] Monday nie reaguje na własny głos.
