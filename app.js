@@ -1,7 +1,7 @@
 // app.js — wszystko, co dotyka przeglądarki: kamera, czujniki, modele
 // MediaPipe, rysowanie HUD-u, dotyk, mowa. Logika "na liczbach" jest w core.js.
 
-import * as C from './core.js?v=11'; // numer wersji: patrz index.html
+import * as C from './core.js?v=12'; // numer wersji: patrz index.html
 
 // ---------------------------------------------------------------------------
 // Ustawienia techniczne
@@ -863,11 +863,11 @@ window.addEventListener('keydown', (e) => {
 // Głos
 // ---------------------------------------------------------------------------
 
-// Dwa silniki rozpoznawania mowy:
+// Dwa silniki rozpoznawania mowy (domyślnie Google):
 //  'local'  — Vosk: polski model w przeglądarce/aplikacji (WebAssembly). Nic nie wychodzi z telefonu, działa bez sieci.
 //  'google' — Web Speech API (strona) albo systemowy SpeechRecognizer (APK): lepiej rozumie, ale dźwięk idzie do Google.
 // Przełączanie: dotknij kropki mikrofonu albo "Monday, mowa Google" / "Monday, mowa lokalna".
-const VOICE_KEY = 'monday.voice';
+const VOICE_KEY = 'monday.voice2'; // nowy klucz: wszyscy wracają na Google, potem liczy się własny wybór
 const VOSK_VERSION = '0.0.8';
 const VOSK_JS = [
   { src: './vendor/vosk.js', onlyNative: true },
@@ -878,7 +878,7 @@ const VOSK_CACHE = 'monday-vosk-v1';
 
 function voiceEngine() {
   if (S.voiceEngine) return S.voiceEngine;
-  try { S.voiceEngine = localStorage.getItem(VOICE_KEY) === 'google' ? 'google' : 'local'; } catch (e) { S.voiceEngine = 'local'; }
+  try { S.voiceEngine = localStorage.getItem(VOICE_KEY) === 'local' ? 'local' : 'google'; } catch (e) { S.voiceEngine = 'google'; }
   return S.voiceEngine;
 }
 
@@ -1045,7 +1045,7 @@ function startGoogleVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
     setMic('off');
-    caption('Ta przeglądarka nie ma rozpoznawania mowy Google', { ms: 5000, important: true });
+    caption('Ta przeglądarka nie ma mowy Google — dotknij kropki mikrofonu, żeby włączyć mowę lokalną', { ms: 7000, important: true });
     return;
   }
   if (S.voiceBlocked) return;
